@@ -176,6 +176,58 @@ export const listarActividad = async (db: Consultable, f: FiltrosActividad) =>
     )
   ).rows;
 
+// ---- Pagos (órdenes de pago de la pasarela) ----
+
+export const ESTADOS_PAGO = ['pendiente', 'aprobada', 'rechazada', 'anulada'] as const;
+
+export type FiltrosPagos = { estado?: string; empresaId?: string; mes?: string; limite: number; desplazamiento: number };
+
+export type FilaPago = {
+  referencia: string;
+  empresa_id: string;
+  empresa_codigo: string | null;
+  empresa_nombre: string | null;
+  proveedor: string;
+  periodo: string;
+  profesionales: number;
+  monto_centavos: string;
+  moneda: string;
+  estado: string;
+  id_externo: string | null;
+  creada_en: Date;
+  activada_en: Date | null;
+  total: number;
+};
+
+const COLUMNAS_PAGO = `o.referencia, o.empresa_id, COALESCE(e.codigo_acceso, o.empresa_codigo) AS empresa_codigo, e.nombre AS empresa_nombre,
+       o.proveedor, o.periodo, o.profesionales, o.monto_centavos::text, o.moneda, o.estado, o.id_externo, o.creada_en, o.activada_en,
+       count(*) OVER ()::int AS total`;
+
+// La orden se conserva aunque el negocio se elimine (sin llave foránea): en ese caso el nombre queda vacío
+export const listarPagos = async (db: Consultable, f: FiltrosPagos) =>
+  (
+    await db.query<FilaPago>(
+      `SELECT ${COLUMNAS_PAGO}
+       FROM ordenes_pago o LEFT JOIN empresas e ON e.id = o.empresa_id
+       WHERE ($1::varchar IS NULL OR o.estado = $1)
+         AND ($2::varchar IS NULL OR o.empresa_id = $2)
+         AND ($3::varchar IS NULL OR to_char(o.creada_en AT TIME ZONE '${ZONA_PLATAFORMA}', 'YYYY-MM') = $3)
+       ORDER BY o.creada_en DESC, o.id DESC
+       LIMIT $4 OFFSET $5`,
+      [f.estado ?? null, f.empresaId ?? null, f.mes ?? null, f.limite, f.desplazamiento],
+    )
+  ).rows;
+
+export const buscarPago = async (db: Consultable, referencia: string) =>
+  (
+    await db.query<FilaPago>(
+      `SELECT ${COLUMNAS_PAGO}
+       FROM ordenes_pago o LEFT JOIN empresas e ON e.id = o.empresa_id
+       WHERE o.referencia = $1`,
+      [referencia],
+    )
+  ).rows[0];
+
 // ---- Negocios ----
 
 export const ESTADOS_NEGOCIO = ['prueba', 'activo', 'vencido', 'suspendido', 'por_vencer'] as const;

@@ -242,6 +242,8 @@ Todas las respuestas son JSON. Los errores siempre llegan como `{ "error": "mens
 | GET | `/api/v1/superadmin/categorias` | superadmin. Todas las categorías, con su estado |
 | POST | `/api/v1/superadmin/categorias` | superadmin. Crea una categoría |
 | PATCH | `/api/v1/superadmin/categorias/:id` | superadmin. Edita el nombre o la desactiva o reactiva |
+| GET | `/api/v1/superadmin/pagos` | superadmin. Órdenes de pago de la pasarela (pantalla "Pagos"), de la más reciente a la más antigua. Filtros opcionales `estado`, `negocio` (id), `mes` (AAAA-MM) y `pagina` / `limite` (máx. 100). Ver "Pagos en el panel del superadmin" |
+| POST | `/api/v1/superadmin/pagos/:referencia/resincronizar` | superadmin. Pregunta a la pasarela por una orden no aprobada y, si está aprobada, activa el plan con la misma función idempotente del webhook. Queda en la actividad (`resincronizar_pago`) |
 | GET | `/api/v1/superadmin/actividad` | superadmin. Registro de actividad del superadmin |
 | GET | `/api/v1/admin/empresa/suscripcion` | personal admin (los dos tipos), **aunque esté vencida**. Estado, plan, fechas, días restantes y recordatorio |
 | GET | `/api/v1/admin/empresa/guia` | personal admin, aunque esté vencida. Avance de la guía inicial en 3 pasos (ver "Guía inicial") |
@@ -936,6 +938,36 @@ Las cuatro llaves son obligatorias con `PROVEEDOR_PAGO=wompi`. **El servidor se 
 **Cómo se probará con Wompi cuando el backend esté publicado**: (1) con llaves **sandbox** (`PROVEEDOR_PAGO=wompi`, llaves `*_test_*`; con `NODE_ENV=production` no arranca, así que el servidor de pruebas debe usar `development`); (2) en el panel de Wompi, sección de desarrolladores, poner como **URL de eventos** del ambiente de pruebas `https://<tu-dominio>/api/v1/pagos/webhook`; (3) crear una orden, pagar con las tarjetas de prueba de Wompi (una aprobada y una rechazada) y comprobar que el plan se activa por el webhook y que `confirmar` al volver da el mismo resultado sin duplicar; (4) reenviar el evento desde el panel y comprobar que no activa dos veces. Al pasar a producción: llaves `*_prod_*`, la URL de eventos de producción y la `URL_PAGOS` definitiva.
 
 **Paquete `@pulgueta/wompi` (no oficial), revisión**: 3.4.0, licencia MIT, **sin dependencias propias** (solo `zod` como peer, que el proyecto ya usa), publicado en npm con procedencia verificada (SLSA). Revisamos su código publicado: solo llama a `production.wompi.co`, `sandbox.wompi.co` y `checkout.wompi.co` (y a las de Pagos a Terceros, que no usamos); no lee variables de entorno ni usa `eval`, procesos o archivos; las llaves se reciben por parámetro y solo viajan en el encabezado `Authorization` hacia Wompi. Su firma de integridad (`SHA-256(<referencia><monto en centavos><moneda>[<expiración>]<secreto de integridad>)`), la URL de Web Checkout y su verificación de eventos coinciden con docs.wompi.co, y compara el checksum en tiempo constante. Riesgos que aceptamos: es de un solo mantenedor y joven (por eso la versión queda **fija** y solo se actualiza revisando el cambio), y la verificación usa la lista `signature.properties` del propio evento (válido: sin el secreto no se puede falsificar el checksum; además nunca activamos con lo que dice el evento). `test/pagos.test.ts` recalcula a mano ambas firmas con el algoritmo de la documentación.
+
+### Pagos en el panel del superadmin (`/superadmin/pagos`)
+
+Para la pantalla "Pagos" de la app. Solo superadmin, igual que el resto de `/superadmin` (sin sesión 401; una cuenta que no es de superadmin no pasa el guardia). Respuestas con `Cache-Control: no-store`.
+
+**GET `/superadmin/pagos?estado=&negocio=&mes=&pagina=&limite=`**: órdenes de `ordenes_pago`, de la más reciente a la más antigua. `estado` = `pendiente` | `aprobada` | `rechazada` | `anulada`; `negocio` = id del negocio; `mes` = `AAAA-MM` (mes de creación, zona de la plataforma); `limite` 1 a 100 (25 por defecto). Un filtro vacío (`?estado=`) cuenta como no enviado; un valor inválido responde 400 con el mensaje del filtro. Respuesta:
+
+```json
+{ "total": 2, "pagina": 1, "limite": 25, "datos": [
+  { "referencia": "AGD-…", "negocio": { "id": "emp_…", "codigoAcceso": "CENTRAL10", "nombre": "Barbería Central" },
+    "proveedor": "wompi", "periodo": "mensual", "profesionales": 2, "monto": 60000, "moneda": "COP",
+    "estado": "aprobada", "idExterno": "12345-…", "creadaEn": "2026-11-30T10:15:00-05:00",
+    "activadaEn": "2026-11-30T10:16:10-05:00", "zonaHoraria": "America/Bogota" } ] }
+```
+
+`monto` va en pesos (la base guarda centavos). `activadaEn` es `null` mientras no se haya activado el plan. La orden no tiene llave foránea al negocio: si el negocio se eliminó, `negocio.nombre` es `null` (el código viene de la copia de la orden).
+
+**POST `/superadmin/pagos/:referencia/resincronizar`** (sin cuerpo): para una orden que no se confirmó (por ejemplo, el webhook no llegó). Pide a la pasarela el estado actual con el proveedor activo y aplica el resultado con **la misma función idempotente** del webhook y del regreso del pago (`aplicar` en `pagos.servicio.ts`: orden bloqueada con `FOR UPDATE`, y el plan solo se activa si referencia, monto y moneda coinciden). Respuesta 200: `{ "resultado", "mensaje", "pago": { …misma forma que la lista… } }`, con `resultado`:
+
+| `resultado` | Cuándo | Efecto |
+| --- | --- | --- |
+| `activada` | la pasarela dice aprobada | activa el plan (una sola vez), orden `aprobada` |
+| `ya_aprobada` | la orden ya estaba aprobada | sin cambios; **no se consulta la pasarela** ni se duplica nada |
+| `rechazada` / `anulada` | la pasarela dice rechazada o anulada | actualiza el estado y `idExterno`; no activa. Una aprobación posterior sí la activa |
+| `pendiente` | la pasarela dice pendiente | sin cambios |
+| `sin_registro` | la pasarela no conoce ese pago | sin cambios |
+
+Errores: **404** orden inexistente; **409** orden `manual` (historial), de otra pasarela distinta de la activa, o el pago no coincide en monto, moneda o referencia (no activa); **502** `No se pudo consultar la pasarela de pagos. No se cambió nada: intenta de nuevo en unos minutos.` si la pasarela falla o no responde (la orden queda igual); **503** si no hay pasarela configurada.
+
+**Actividad**: cada llamada deja una fila `resincronizar_pago` (superadmin = quien la hizo, `referencia`, negocio) con `detalle.resultado` (`activada`, `ya_aprobada`, `rechazada`, `anulada`, `pendiente`, `sin_registro`, `inconsistente`, `error_pasarela` o `error`), `estadoAnterior`, `proveedor` y, si aplica, `idExterno` o `estadoPasarela`. Cuando activa el plan, además queda el `pago_aprobado` de siempre (superadmin `pasarela:<proveedor>`). No se marcan ni excluyen pagos de sandbox.
 
 ### Recuperar contraseña (administradoras y clientes con correo)
 

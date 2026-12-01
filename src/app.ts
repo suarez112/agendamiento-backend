@@ -158,15 +158,8 @@ export const crearApp = ({
   app.use('/api/v1/ubicaciones', crearRutasUbicaciones());
   app.use('/api/v1/planes', crearRutasPlanes());
   // Pagos de la suscripción (administradores): con la pasarela (Wompi) y su webhook
-  app.use(
-    '/api/v1/pagos',
-    crearRutasPagos(
-      crearServicioPagos({ pool, proveedor: proveedorPago ?? undefined, urlPagos: entorno.URL_PAGOS, esDePrueba: proveedorPago ? proveedorPago.nombre === 'simulado' || proveedorDePagoEsDePrueba(entorno) : false }),
-      guardias,
-      limitadores,
-      proveedorPago ?? undefined,
-    ),
-  );
+  const servicioPagos = crearServicioPagos({ pool, proveedor: proveedorPago ?? undefined, urlPagos: entorno.URL_PAGOS, esDePrueba: proveedorPago ? proveedorPago.nombre === 'simulado' || proveedorDePagoEsDePrueba(entorno) : false });
+  app.use('/api/v1/pagos', crearRutasPagos(servicioPagos, guardias, limitadores, proveedorPago ?? undefined));
   // Funciones que incluye el plan del negocio de la sesión
   app.use('/api/v1/funciones', crearRutasFunciones(funciones, guardias));
   app.use('/api/v1/categorias', crearRutasCategorias(categorias));
@@ -174,7 +167,7 @@ export const crearApp = ({
   // Panel del dueño de la plataforma: sesión propia, con verificación en dos pasos
   app.use(
     '/api/v1/superadmin',
-    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin }), categorias, limitadores),
+    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin, pagos: servicioPagos }), categorias, limitadores),
   );
   // Celulares con sesión para recibir notificaciones push
   const titularDe = crearResolverTitular(auth, cuentas, tokens);

@@ -232,6 +232,75 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     };
   };
 
+  // Superadmin: vuelve a preguntar a la pasarela por una orden que no está aprobada (por ejemplo, si el webhook no
+  // llegó) y aplica el resultado con la MISMA función idempotente del webhook y del regreso del pago (`aplicar`).
+  // Deja una fila en el registro de actividad con quién lo hizo y el resultado. Si la pasarela falla no cambia nada
+  // (solo queda el registro del intento).
+  const resincronizar = async (admin: { id: string; correo: string }, referencia: string) => {
+    const pasarela = requerirProveedor();
+    const f = (await pool.query<FilaOrden>(`SELECT ${COLUMNAS} FROM ordenes_pago WHERE referencia = $1`, [referencia])).rows[0];
+    if (!f) throw errores.noEncontrado('Orden no encontrada');
+    if (f.proveedor === 'manual') {
+      throw errores.conflicto('Esta orden es de un flujo manual retirado: solo queda como historial y no se puede re-sincronizar.');
+    }
+    if (f.proveedor !== pasarela.nombre) {
+      throw errores.conflicto(`Esta orden es de la pasarela "${f.proveedor}" y la activa ahora es "${pasarela.nombre}": no se puede consultar desde aquí.`);
+    }
+
+    const registrar = async (resultado: string, extra: Record<string, unknown> = {}) => {
+      const empresa = (await pool.query<{ nombre: string }>('SELECT nombre FROM empresas WHERE id = $1', [f.empresa_id])).rows[0];
+      await registrarActividad(pool, {
+        superadminId: admin.id,
+        superadminCorreo: admin.correo,
+        accion: 'resincronizar_pago',
+        empresa: { id: f.empresa_id, codigo_acceso: f.empresa_codigo ?? '', nombre: empresa?.nombre ?? '' },
+        referencia: f.referencia,
+        detalle: { resultado, estadoAnterior: f.estado, proveedor: f.proveedor, ...extra },
+      });
+    };
+    const respuesta = (resultado: string, mensaje: string, orden: Orden) => ({ resultado, mensaje, orden });
+
+    // Ya aprobada: definitiva. No se consulta nada ni se duplica nada.
+    if (f.estado === 'aprobada') {
+      await registrar('ya_aprobada');
+      return respuesta('ya_aprobada', 'La orden ya está aprobada y el plan ya fue activado. No se hizo ningún cambio.', aOrden(f));
+    }
+
+    let consulta: ResultadoPago | null;
+    try {
+      consulta = await pasarela.consultarPago({ referencia: f.referencia, idExterno: f.id_externo });
+    } catch {
+      registro.warn('resincronizar_pago_fallo', { referencia: f.referencia, proveedor: f.proveedor });
+      await registrar('error_pasarela').catch(() => undefined);
+      throw new ErrorApp(502, 'No se pudo consultar la pasarela de pagos. No se cambió nada: intenta de nuevo en unos minutos.');
+    }
+    if (!consulta) {
+      await registrar('sin_registro');
+      return respuesta('sin_registro', 'La pasarela no tiene un pago registrado para esta orden. No se cambió nada.', aOrden(f));
+    }
+
+    const { orden, inconsistente } = await aplicar(f.referencia, consulta).catch(async (error) => {
+      await registrar('error', { motivo: error instanceof ErrorApp ? error.message : 'error inesperado' }).catch(() => undefined);
+      throw error;
+    });
+    if (inconsistente) {
+      await registrar('inconsistente', { estadoPasarela: consulta.estado });
+      throw errores.conflicto('El pago de la pasarela no coincide con la orden (monto, moneda o referencia). No se activó el plan.');
+    }
+    if (orden.activada && !f.activada_en) {
+      await registrar('activada', { idExterno: consulta.idExterno });
+      return respuesta('activada', 'La pasarela confirmó el pago: el plan quedó activado.', orden);
+    }
+    const mensajes: Record<string, string> = {
+      pendiente: 'La pasarela aún lo muestra pendiente. No se activó el plan.',
+      rechazada: 'La pasarela dice que el pago fue rechazado. Se actualizó el estado y no se activó el plan.',
+      anulada: 'La pasarela dice que el pago fue anulado. Se actualizó el estado y no se activó el plan.',
+      aprobada: 'La orden ya estaba aprobada. No se hizo ningún cambio.',
+    };
+    await registrar(orden.estado, { estadoPasarela: consulta.estado });
+    return respuesta(orden.estado, mensajes[orden.estado] ?? 'Sin cambios.', orden);
+  };
+
   // Para que la app sepa si debe avisar que los pagos son de prueba. Nunca expone llaves.
   const configuracion = () => ({
     disponible: Boolean(proveedor),
@@ -255,7 +324,7 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     return true;
   };
 
-  return { crearOrden, confirmar, consultar, procesarEvento, estadoPublico, configuracion };
+  return { crearOrden, confirmar, consultar, procesarEvento, estadoPublico, configuracion, resincronizar };
 };
 
 export type ServicioPagos = ReturnType<typeof crearServicioPagos>;

@@ -9,7 +9,7 @@ import { tokenDe } from '../auth/guardias.js';
 import { METODOS_PAGO_MANUAL } from '../empresas/activacion.js';
 import type { ServicioCategorias } from '../categorias/categorias.servicio.js';
 import { ESTADOS_PQRS, TIPOS_PQRS } from '../pqrs/pqrs.repositorio.js';
-import { ESTADOS_NEGOCIO } from './superadmin.repositorio.js';
+import { ESTADOS_NEGOCIO, ESTADOS_PAGO } from './superadmin.repositorio.js';
 import type { ServicioSuperadmin, SesionSuperadmin } from './superadmin.servicio.js';
 
 const FALTAN_DATOS = 'Debes enviar tu correo, tu contraseña y el código de tu app autenticadora';
@@ -64,6 +64,16 @@ const esquemaListaActividad = esquemaPagina.extend({
   empresaId: filtro(z.string().trim().max(64, 'Identificador de negocio inválido')),
   desde: filtro(fecha('desde')),
   hasta: filtro(fecha('hasta')),
+});
+
+const MENSAJE_ESTADO_PAGO = `El estado debe ser uno de: ${ESTADOS_PAGO.join(', ')}`;
+const esquemaListaPagos = esquemaPagina.extend({
+  estado: filtro(z.enum(ESTADOS_PAGO, { error: MENSAJE_ESTADO_PAGO })),
+  negocio: filtro(z.string().trim().max(64, 'Identificador de negocio inválido')),
+  mes: filtro(z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'El mes debe tener el formato AAAA-MM, por ejemplo 2026-11')),
+});
+const esquemaReferenciaPago = z.object({
+  referencia: z.string({ error: 'Referencia inválida' }).trim().min(1, 'Referencia inválida').max(40, 'Referencia inválida'),
 });
 
 const esquemaIdNegocio = esquemaId('Identificador de negocio inválido');
@@ -276,6 +286,17 @@ export const crearRutasSuperadmin = (
   rutas.patch('/categorias/:id', async (req, res) => {
     const { id } = parsear(esquemaId('Identificador de categoría inválido'), req.params);
     res.json(await categorias.actualizar(sesionDe(res), id, parsear(esquemaEditarCategoria, req.body)));
+  });
+
+  // Órdenes de pago de la pasarela (pantalla "Pagos"), de la más reciente a la más antigua
+  rutas.get('/pagos', async (req, res) => {
+    const { pagina, limite, negocio, ...filtros } = parsear(esquemaListaPagos, req.query);
+    res.json(await servicio.listarPagos({ ...filtros, empresaId: negocio }, { pagina, limite }));
+  });
+
+  rutas.post('/pagos/:referencia/resincronizar', async (req, res) => {
+    const { referencia } = parsear(esquemaReferenciaPago, req.params);
+    res.json(await servicio.resincronizarPago(sesionDe(res), referencia));
   });
 
   rutas.get('/actividad', async (req, res) => {

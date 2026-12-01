@@ -2,23 +2,24 @@ import type pg from 'pg';
 import { buscarPlan, COBRO, comisionPasarela, PLANES, planParaPersonas, precioMensualPara, precioPara } from '../../config/planes.js';
 import { enTransaccion } from '../../db/pool.js';
 import { ZONA_PLATAFORMA } from '../../config/plataforma.js';
-import { errores } from '../../shared/errores.js';
+import { ErrorApp, errores } from '../../shared/errores.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
 import { verificarContrasena } from '../auth/contrasenas.js';
 import { conContadorDeCuenta, type ServicioIntentos } from '../auth/intentos.js';
 import type { ServicioTokens } from '../auth/tokens.js';
 import { activarPlanEmpresa, type MetodoPagoManual, type Periodo } from '../empresas/activacion.js';
 import { enlaceWhatsapp } from '../empresas/empresas.servicio.js';
+import type { ServicioPagos } from '../pagos/pagos.servicio.js';
 import * as pqrsRepositorio from '../pqrs/pqrs.repositorio.js';
 import type { EstadoPqrs, FilaPqrsSoporte, TipoPqrs } from '../pqrs/pqrs.repositorio.js';
 import { descifrarSecreto, verificarTotp } from './totp.js';
 import * as repositorio from './superadmin.repositorio.js';
-import type { EstadoNegocio, FilaActividad, FilaDetalleNegocio, FilaNegocio } from './superadmin.repositorio.js';
+import type { EstadoNegocio, FilaActividad, FilaDetalleNegocio, FilaNegocio, FilaPago } from './superadmin.repositorio.js';
 
 export type SesionSuperadmin = { id: string; correo: string };
 
 // intentos: contador de fallos por cuenta + IP (en la base de datos)
-type Dependencias = { pool: pg.Pool; tokens: ServicioTokens; secreto: string; intentos: ServicioIntentos };
+type Dependencias = { pool: pg.Pool; tokens: ServicioTokens; secreto: string; intentos: ServicioIntentos; pagos?: ServicioPagos };
 export type Pagina = { pagina: number; limite: number };
 
 const INCORRECTOS = 'Correo, contraseña o código incorrectos';
@@ -177,7 +178,23 @@ const armarActividad = (a: FilaActividad) => ({
   zonaHoraria: ZONA_PLATAFORMA,
 });
 
-export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dependencias) => {
+const armarPago = (p: FilaPago) => ({
+  referencia: p.referencia,
+  negocio: { id: p.empresa_id, codigoAcceso: p.empresa_codigo, nombre: p.empresa_nombre },
+  proveedor: p.proveedor,
+  periodo: p.periodo,
+  profesionales: p.profesionales,
+  // En pesos (se guarda en centavos)
+  monto: Number(p.monto_centavos) / 100,
+  moneda: p.moneda,
+  estado: p.estado,
+  idExterno: p.id_externo,
+  creadaEn: aIsoEnZona(p.creada_en, ZONA_PLATAFORMA),
+  activadaEn: p.activada_en ? aIsoEnZona(p.activada_en, ZONA_PLATAFORMA) : null,
+  zonaHoraria: ZONA_PLATAFORMA,
+});
+
+export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos }: Dependencias) => {
   const actividadDe = (pagina: Pagina, filtros: Omit<repositorio.FiltrosActividad, 'limite' | 'desplazamiento'>) =>
     repositorio.listarActividad(pool, { ...filtros, ...aPagina(pagina) });
 
@@ -613,6 +630,19 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
         });
         return { mensaje: 'PQRS actualizada', pqrs: armarPqrs(fila) };
       });
+    },
+
+    async listarPagos(filtros: { estado?: string; empresaId?: string; mes?: string }, pagina: Pagina) {
+      const filas = await repositorio.listarPagos(pool, { ...filtros, ...aPagina(pagina) });
+      return envolver(filas, filas.map(armarPago), pagina);
+    },
+
+    // Pregunta a la pasarela por una orden no aprobada y, si está aprobada, activa el plan (misma función que el webhook)
+    async resincronizarPago(admin: SesionSuperadmin, referencia: string) {
+      if (!pagos) throw new ErrorApp(503, 'Los pagos en línea no están disponibles por ahora.');
+      const r = await pagos.resincronizar(admin, referencia);
+      const fila = (await repositorio.buscarPago(pool, referencia))!;
+      return { resultado: r.resultado, mensaje: r.mensaje, pago: armarPago(fila) };
     },
 
     async actividad(
