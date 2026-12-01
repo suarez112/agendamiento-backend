@@ -190,8 +190,12 @@ const NEGOCIOS = `(
   SELECT e.id, e.nombre, e.codigo_acceso, e.ciudad, e.departamento, e.plan_equipo, e.plan_suscripcion AS periodo,
          e.estado_suscripcion, e.suspendida_en, e.suspension_motivo, e.categoria, e.direccion,
          e.nombre_administradora, e.trial_ends_at, e.fecha_pago, e.dias_prueba_sumados, e.zona_horaria,
+         e.whatsapp_contacto,
          (e.created_at AT TIME ZONE e.zona_horaria)::date AS registro,
          f.fin, f.hoy, f.fin - f.hoy AS dias,
+         -- Fin real de la prueba o del plan, cualquiera sea el estado guardado (un vencido también lo tiene).
+         -- Solo informativo: "fin", "dias" y los filtros siguen con la regla de siempre.
+         f.fin_real, f.fin_real - f.hoy AS dias_fin_real,
          CASE WHEN e.suspendida_en IS NOT NULL THEN 'suspendido'
               WHEN e.estado_suscripcion IN ('trial', 'activa') AND (f.fin IS NULL OR f.fin > f.hoy)
                 THEN CASE e.estado_suscripcion WHEN 'trial' THEN 'prueba' ELSE 'activo' END
@@ -205,6 +209,7 @@ const NEGOCIOS = `(
              WHEN 'trial' THEN (e.trial_ends_at AT TIME ZONE e.zona_horaria)::date
              WHEN 'activa' THEN e.suscripcion_fin
            END AS fin,
+           COALESCE(e.suscripcion_fin, (e.trial_ends_at AT TIME ZONE e.zona_horaria)::date) AS fin_real,
            (now() AT TIME ZONE e.zona_horaria)::date AS hoy
   ) f
   -- Personas activas por rol: integrantes del equipo y cuentas de administración (la de correo). El perfil de
@@ -245,6 +250,9 @@ export type FilaNegocio = {
   empleados: number;
   administradores_sin_atender: number;
   zona_horaria: string;
+  // Fin real (AAAA-MM-DD) y días de ese fin a hoy (negativo si ya pasó); null si no tiene ninguna fecha
+  fin_real: string | null;
+  dias_fin_real: number | null;
 };
 
 export type FiltrosNegocios = { buscar?: string; estado?: EstadoNegocio; limite: number; desplazamiento: number };
@@ -253,7 +261,8 @@ export const listarNegocios = async (db: Consultable, f: FiltrosNegocios) =>
   (
     await db.query<FilaNegocio & { total: number }>(
       `SELECT id, nombre, codigo_acceso, ciudad, departamento, plan_equipo, periodo, estado, dias,
-              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria, count(*) OVER ()::int AS total
+              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria,
+              to_char(fin_real, 'YYYY-MM-DD') AS fin_real, dias_fin_real, count(*) OVER ()::int AS total
        FROM ${NEGOCIOS}
        WHERE ($1::varchar IS NULL OR position(lower($1) in lower(nombre)) > 0 OR position(lower($1) in lower(codigo_acceso)) > 0)
          AND ($2::varchar IS NULL
@@ -302,13 +311,16 @@ export type FilaDetalleNegocio = FilaNegocio & {
   dias_prueba_sumados: number | null;
   suspendida_en: Date | null;
   suspension_motivo: string | null;
+  // WhatsApp de contacto del negocio (E.164), no un teléfono personal
+  whatsapp_contacto: string | null;
 };
 
 export const buscarNegocio = async (db: Consultable, id: string) =>
   (
     await db.query<FilaDetalleNegocio>(
       `SELECT id, nombre, codigo_acceso, ciudad, departamento, plan_equipo, periodo, estado, dias,
-              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria, estado_suscripcion, categoria, direccion,
+              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria,
+              to_char(fin_real, 'YYYY-MM-DD') AS fin_real, dias_fin_real, whatsapp_contacto, estado_suscripcion, categoria, direccion,
               nombre_administradora, trial_ends_at, to_char(fecha_pago, 'YYYY-MM-DD') AS fecha_pago,
               to_char(fin, 'YYYY-MM-DD') AS fecha_fin, dias_prueba_sumados, suspendida_en, suspension_motivo
        FROM ${NEGOCIOS} WHERE n.id = $1`,
@@ -488,21 +500,36 @@ export const cargosDelMes = async (db: Consultable) =>
     )
   ).rows;
 
-// Ingresos brutos estimados por mes: cada activación de plan (activaciones_plan, por su fecha) y cada cargo
-// proporcional pagado por separado (por su fecha de pago). Un cargo pagado junto con una activación no se
-// cuenta dos veces: ya va dentro del precio de esa activación. Cada fila es una transacción de la pasarela.
-// Solo los meses con movimiento; el servicio rellena los demás con ceros.
+// Clase de cada movimiento para los ingresos:
+// - pasarela: origen 'pasarela' (o método 'wompi'). Vale lo cobrado y, si no se guardó, el precio pagado.
+// - transferencia / efectivo: pago manual registrado en el panel. Vale lo cobrado.
+// - cortesia: plan regalado. No es ingreso (se cuenta aparte).
+// - sin_clasificar: activaciones sin método (panel de antes, comando, histórico y las 'manual' del flujo retirado) y
+//   cargos marcados como pagados por el comando o el panel. Nada prueba que se haya cobrado: van aparte, al precio de lista.
+// Un cargo pagado junto con una activación (pagado_por 'activacion') ya va dentro del precio de esa activación.
+const MOVIMIENTOS = `(
+  SELECT a.fecha, 'activacion' AS tipo,
+         CASE WHEN a.origen = 'pasarela' OR a.metodo_pago = 'wompi' THEN 'pasarela'
+              WHEN a.metodo_pago IN ('transferencia', 'efectivo', 'cortesia') THEN a.metodo_pago
+              ELSE 'sin_clasificar' END AS clase,
+         CASE WHEN a.origen = 'pasarela' OR a.metodo_pago = 'wompi' THEN COALESCE(a.monto_cobrado, a.precio)
+              WHEN a.metodo_pago IN ('transferencia', 'efectivo') THEN a.monto_cobrado
+              WHEN a.metodo_pago = 'cortesia' THEN 0
+              ELSE a.precio END AS monto
+  FROM activaciones_plan a
+  UNION ALL
+  SELECT c.fecha_pago, 'cargo', 'sin_clasificar', c.monto
+  FROM cargos c WHERE c.estado = 'pagado' AND c.pagado_por IS DISTINCT FROM 'activacion'
+) mv`;
+
+export type ClaseMovimiento = 'pasarela' | 'transferencia' | 'efectivo' | 'cortesia' | 'sin_clasificar';
+
+// Movimientos por mes, clase y tipo. Solo los meses con movimiento; el servicio rellena los demás con ceros.
 export const ingresosPorMes = async (db: Consultable) => {
   const [meses, actual] = await Promise.all([
-    db.query<{ mes: string; total: string; activaciones: number; cargos: number }>(
-      `SELECT to_char(fecha, 'YYYY-MM') AS mes, sum(monto) AS total,
-              count(*) FILTER (WHERE tipo = 'activacion')::int AS activaciones,
-              count(*) FILTER (WHERE tipo = 'cargo')::int AS cargos
-       FROM (
-         SELECT fecha, precio AS monto, 'activacion' AS tipo FROM activaciones_plan
-         UNION ALL
-         SELECT fecha_pago, monto, 'cargo' FROM cargos WHERE estado = 'pagado' AND pagado_por <> 'activacion'
-       ) t GROUP BY 1 ORDER BY 1`,
+    db.query<{ mes: string; clase: ClaseMovimiento; tipo: 'activacion' | 'cargo'; total: string; cantidad: number }>(
+      `SELECT to_char(fecha, 'YYYY-MM') AS mes, clase, tipo, COALESCE(sum(monto), 0) AS total, count(*)::int AS cantidad
+       FROM ${MOVIMIENTOS} GROUP BY 1, 2, 3 ORDER BY 1`,
     ),
     db.query<{ mes: string }>(`SELECT to_char(${HOY}, 'YYYY-MM') AS mes`),
   ]);

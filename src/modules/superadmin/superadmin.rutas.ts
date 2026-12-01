@@ -1,11 +1,12 @@
 import { type RequestHandler, Router } from 'express';
 import { z } from 'zod';
 import { errores } from '../../shared/errores.js';
-import { esquemaId, fecha, obligatorio, texto } from '../../shared/http/esquemas.js';
+import { esquemaId, fecha, obligatorio, precio, texto } from '../../shared/http/esquemas.js';
 import { ipDe } from '../../shared/http/ip.js';
 import type { Limitadores } from '../../shared/http/limitadores.js';
 import { parsear } from '../../shared/http/validacion.js';
 import { tokenDe } from '../auth/guardias.js';
+import { METODOS_PAGO_MANUAL } from '../empresas/activacion.js';
 import type { ServicioCategorias } from '../categorias/categorias.servicio.js';
 import { ESTADOS_PQRS, TIPOS_PQRS } from '../pqrs/pqrs.repositorio.js';
 import { ESTADOS_NEGOCIO } from './superadmin.repositorio.js';
@@ -82,13 +83,57 @@ const motivoOpcional = z
   .optional()
   .transform((m) => m || undefined);
 
-const esquemaPlan = z.object(
-  {
-    periodo: z.enum(['mensual', 'anual'], { error: 'El periodo debe ser "mensual" o "anual"' }),
-    motivo: motivoOpcional,
-  },
-  { error: 'Envía el periodo del plan ("mensual" o "anual")' },
-);
+const MENSAJE_METODO = 'El método de pago debe ser "transferencia", "efectivo" o "cortesia"';
+const MENSAJE_WOMPI =
+  'Los pagos con Wompi se registran solos cuando la pasarela los confirma. Aquí usa "transferencia", "efectivo" o "cortesia".';
+const MENSAJE_SIN_METODO = 'Envía el método de pago en "metodoPago" junto con el monto o la referencia del pago';
+const MENSAJE_MONTO = 'Para una transferencia o un pago en efectivo, envía el monto cobrado en "monto" (mayor que 0)';
+const MAX_REFERENCIA = 100;
+
+// Referencia del pago: se quitan los caracteres de control o invisibles y los espacios repetidos. Vacía = sin referencia.
+const referenciaPago = z
+  .string({ error: 'La referencia del pago debe ser texto' })
+  .transform((r) => r.replace(/[\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim())
+  .refine((r) => r.length <= MAX_REFERENCIA, `La referencia del pago admite máximo ${MAX_REFERENCIA} caracteres`)
+  .optional()
+  .transform((r) => r || undefined);
+
+// Sin "metodoPago" es el comportamiento de antes (panel viejo): se activa al precio de lista con origen 'panel'.
+// Con "metodoPago" es un pago manual: transferencia o efectivo exigen el monto; la cortesía siempre queda en 0.
+const esquemaPlan = z
+  .object(
+    {
+      periodo: z.enum(['mensual', 'anual'], { error: 'El periodo debe ser "mensual" o "anual"' }),
+      motivo: motivoOpcional,
+      metodoPago: z
+        .string({ error: MENSAJE_METODO })
+        .trim()
+        .toLowerCase()
+        .refine((m) => m !== 'wompi', MENSAJE_WOMPI)
+        .pipe(z.enum(METODOS_PAGO_MANUAL, { error: MENSAJE_METODO }))
+        .optional(),
+      // Se valida aparte según el método (la cortesía lo ignora)
+      monto: z.unknown().optional(),
+      referenciaPago,
+    },
+    { error: 'Envía el periodo del plan ("mensual" o "anual")' },
+  )
+  .superRefine((d, ctx) => {
+    if (!d.metodoPago) {
+      if (d.monto !== undefined || d.referenciaPago !== undefined) ctx.addIssue({ code: 'custom', message: MENSAJE_SIN_METODO });
+      return;
+    }
+    if (d.metodoPago === 'cortesia') return;
+    const monto = precio('monto').safeParse(d.monto);
+    if (d.monto === undefined || d.monto === null) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
+    else if (!monto.success) ctx.addIssue({ code: 'custom', message: monto.error.issues[0].message });
+    else if (monto.data <= 0) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
+  })
+  .transform(({ monto, ...d }) => ({
+    ...d,
+    // La cortesía fuerza 0 aunque llegue otro monto
+    montoCobrado: d.metodoPago === 'cortesia' ? 0 : d.metodoPago ? (monto as number) : undefined,
+  }));
 
 const esquemaExtender = z.object(
   {

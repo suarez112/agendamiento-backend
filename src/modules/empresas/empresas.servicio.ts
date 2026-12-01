@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { esCodigoReservado, MENSAJE_CODIGO_RESERVADO } from '../../config/codigosReservados.js';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
@@ -142,6 +143,10 @@ export const crearServicioEmpresas = ({
       const perfil = await enTransaccion(pool, async (tx) => {
         const actual = await repositorio.buscarPerfilEmpresa(tx, empresaId);
         if (!actual) return undefined;
+        // Solo al cambiar el código: un negocio que ya tenía un código hoy reservado lo conserva y sigue editando
+        if (cambios.codigoAcceso !== undefined && cambios.codigoAcceso !== actual.codigo_acceso && esCodigoReservado(cambios.codigoAcceso)) {
+          throw errores.solicitudInvalida(MENSAJE_CODIGO_RESERVADO);
+        }
         // En Colombia el departamento y la ciudad deben ser los oficiales (DIVIPOLA)
         if (actual.pais === 'CO' && cambios.departamento !== undefined && cambios.ciudad !== undefined) {
           const ubicacion = ubicacionOficial({ departamento: cambios.departamento, ciudad: cambios.ciudad });
@@ -210,9 +215,10 @@ export const crearServicioEmpresas = ({
       };
     },
 
-    // Para el registro y "Mi negocio": el código ya viene validado y en mayúsculas
+    // Para el registro y "Mi negocio": el código ya viene validado y en mayúsculas. Un código reservado no está disponible.
     async codigoDisponible(codigo: string) {
-      return { codigo, disponible: await repositorio.codigoDisponible(pool, codigo) };
+      if (esCodigoReservado(codigo)) return { codigo, disponible: false, reservado: true };
+      return { codigo, disponible: await repositorio.codigoDisponible(pool, codigo), reservado: false };
     },
 
     // Sube o reemplaza la foto del negocio. Primero guarda el archivo nuevo; si la

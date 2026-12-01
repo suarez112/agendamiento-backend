@@ -126,7 +126,7 @@ describe('pagos con proveedor simulado', () => {
     assert.equal(actividad[0].superadmin_correo, 'pasarela:simulado');
     assert.equal(actividad[0].referencia, orden.json.referencia);
 
-    // El panel del superadmin ve el ingreso (estimado)
+    // El panel del superadmin ve el ingreso (real: lo cobró la pasarela)
     const superadmin = await crearSuperadmin(ctx);
     const ingresos = await pedir(ctx, '/api/v1/superadmin/ingresos', { token: superadmin });
     assert.ok(ingresos.json.bruto >= precioPara(2, 'mensual'));
@@ -491,7 +491,7 @@ describe('flujo manual retirado: el historial se conserva y las rutas ya no exis
     assert.equal(await estadoEmpresa(ctx, empresaId), 'trial');
   });
 
-  test("la base sigue aceptando el origen 'manual' en el historial de activaciones", async () => {
+  test("la base sigue aceptando el origen 'manual' en el historial de activaciones (sin método: va aparte de los ingresos reales)", async () => {
     const { empresaId } = await negocioNuevo(ctx);
     await ctx.pool.query(
       `INSERT INTO activaciones_plan (empresa_id, empresa_codigo, empresa_nombre, plan_equipo, periodo, precio, fecha, origen, profesionales)
@@ -500,7 +500,8 @@ describe('flujo manual retirado: el historial se conserva y las rutas ya no exis
     );
     const ingresos = await pedir(ctx, '/api/v1/superadmin/ingresos', { token: superadmin });
     assert.equal(ingresos.estado, 200);
-    assert.ok(ingresos.json.bruto >= 60000);
+    // Del flujo manual retirado no se sabe el método ni lo cobrado: no suma a los reales
+    assert.ok(ingresos.json.sinClasificar.total >= 60000);
   });
 
   test('las rutas de formas de pago, QR, lista de órdenes y revisión del superadmin ya no existen (404)', async () => {

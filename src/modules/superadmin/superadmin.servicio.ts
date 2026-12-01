@@ -7,7 +7,8 @@ import { aIsoEnZona } from '../../shared/zonaHoraria.js';
 import { verificarContrasena } from '../auth/contrasenas.js';
 import { conContadorDeCuenta, type ServicioIntentos } from '../auth/intentos.js';
 import type { ServicioTokens } from '../auth/tokens.js';
-import { activarPlanEmpresa, type Periodo } from '../empresas/activacion.js';
+import { activarPlanEmpresa, type MetodoPagoManual, type Periodo } from '../empresas/activacion.js';
+import { enlaceWhatsapp } from '../empresas/empresas.servicio.js';
 import * as pqrsRepositorio from '../pqrs/pqrs.repositorio.js';
 import type { EstadoPqrs, FilaPqrsSoporte, TipoPqrs } from '../pqrs/pqrs.repositorio.js';
 import { descifrarSecreto, verificarTotp } from './totp.js';
@@ -61,6 +62,66 @@ const ingresoMensualDe = (grupos: GrupoActivos[]) => {
   };
 };
 
+// ---- Ingresos reales ----
+
+type Monto = { monto: number; cantidad: number };
+// Lo cobrado por método. La cortesía no es ingreso: solo se cuenta cuántas hubo.
+type PorMetodo = { pasarela: Monto; transferencia: Monto; efectivo: Monto; cortesia: { cantidad: number } };
+type CifrasReales = {
+  bruto: number;
+  comisionPasarela: number;
+  neto: number;
+  // Activaciones cobradas (pasarela, transferencia y efectivo; sin cortesías)
+  activaciones: number;
+  // Cargos proporcionales con cobro probado. Hoy ninguno lo tiene (ver sinClasificar): siempre 0.
+  cargosPagados: number;
+  porMetodo: PorMetodo;
+};
+type SinClasificar = { total: number; activaciones: number; cargos: number };
+
+const metodosVacios = (): PorMetodo => ({
+  pasarela: { monto: 0, cantidad: 0 },
+  transferencia: { monto: 0, cantidad: 0 },
+  efectivo: { monto: 0, cantidad: 0 },
+  cortesia: { cantidad: 0 },
+});
+const sinClasificarVacio = (): SinClasificar => ({ total: 0, activaciones: 0, cargos: 0 });
+
+// La comisión de la pasarela solo se aplica a lo cobrado por la pasarela (una transacción por pago)
+const cifrasReales = (m: PorMetodo): CifrasReales => {
+  const bruto = m.pasarela.monto + m.transferencia.monto + m.efectivo.monto;
+  const comision = m.pasarela.cantidad ? comisionPasarela(m.pasarela.monto, m.pasarela.cantidad) : 0;
+  return {
+    bruto,
+    comisionPasarela: comision,
+    neto: bruto - comision,
+    activaciones: m.pasarela.cantidad + m.transferencia.cantidad + m.efectivo.cantidad,
+    cargosPagados: 0,
+    porMetodo: m,
+  };
+};
+
+const sumarMonto = (a: Monto, b: Monto): Monto => ({ monto: a.monto + b.monto, cantidad: a.cantidad + b.cantidad });
+
+// Suma de varios meses: los montos por método y la comisión ya calculada de cada mes
+const sumarCifras = (filas: CifrasReales[]) =>
+  filas.reduce<CifrasReales>(
+    (t, f) => ({
+      bruto: t.bruto + f.bruto,
+      comisionPasarela: t.comisionPasarela + f.comisionPasarela,
+      neto: t.neto + f.neto,
+      activaciones: t.activaciones + f.activaciones,
+      cargosPagados: t.cargosPagados + f.cargosPagados,
+      porMetodo: {
+        pasarela: sumarMonto(t.porMetodo.pasarela, f.porMetodo.pasarela),
+        transferencia: sumarMonto(t.porMetodo.transferencia, f.porMetodo.transferencia),
+        efectivo: sumarMonto(t.porMetodo.efectivo, f.porMetodo.efectivo),
+        cortesia: { cantidad: t.porMetodo.cortesia.cantidad + f.porMetodo.cortesia.cantidad },
+      },
+    }),
+    cifrasReales(metodosVacios()),
+  );
+
 const armarNegocio = (n: FilaNegocio) => {
   const plan = buscarPlan(n.plan_equipo) ?? PLANES[PLANES.length - 1];
   return {
@@ -82,6 +143,10 @@ const armarNegocio = (n: FilaNegocio) => {
     departamento: n.departamento,
     fechaRegistro: n.registro,
     zonaHoraria: n.zona_horaria,
+    // Fin real de la prueba o del plan (AAAA-MM-DD), también en un negocio vencido; null si no tiene fecha
+    fechaFin: n.fin_real,
+    // fechaFin menos hoy (zona del negocio): negativo = ya pasó (ej. -10 = terminó hace 10 días)
+    diasDesdeFin: n.dias_fin_real,
   };
 };
 
@@ -237,8 +302,10 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
       };
     },
 
-    // Ingresos estimados: cada activación de plan y cada cargo proporcional pagado, menos la comisión estimada de
-    // la pasarela (cada una es una transacción). No son pagos reales (todavía no hay pasarela): todo va marcado como estimado.
+    // Ingresos REALES: lo cobrado por la pasarela (menos su comisión) y los pagos manuales por transferencia o en efectivo.
+    // Las cortesías no son ingreso (se cuentan aparte). Las activaciones y cargos sin método de pago (anteriores a este
+    // registro, comando, histórico) no se mezclan: van en "sinClasificar". Los datos de los negocios activos
+    // (profesionales, ingreso promedio, por profesionales, mensual vs anual) siguen siendo una proyección estimada.
     async ingresos() {
       const [{ meses, mesActual }, activos, porProfesionales, cargos] = await Promise.all([
         repositorio.ingresosPorMes(pool),
@@ -246,48 +313,57 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
         repositorio.negociosPorProfesionales(pool),
         repositorio.cargosDelMes(pool),
       ]);
-      type Cifras = { bruto: number; comisionPasarela: number; neto: number; activaciones: number; cargosPagados: number };
-      const cifras = (bruto: number, activaciones: number, cargosPagados: number): Cifras => {
-        const comision = comisionPasarela(bruto, activaciones + cargosPagados);
-        return { bruto, comisionPasarela: comision, neto: bruto - comision, activaciones, cargosPagados };
-      };
-      const porMes = new Map(meses.map((m) => [m.mes, cifras(Number(m.total), m.activaciones, m.cargos)]));
-      const vacio = cifras(0, 0, 0);
+
+      // Agrupa por mes: lo real por método y lo sin clasificar aparte
+      const metodosPorMes = new Map<string, PorMetodo>();
+      const sinClasificarPorMes = new Map<string, SinClasificar>();
+      for (const f of meses) {
+        if (f.clase === 'sin_clasificar') {
+          const sc = sinClasificarPorMes.get(f.mes) ?? sinClasificarVacio();
+          sc.total += Number(f.total);
+          if (f.tipo === 'cargo') sc.cargos += f.cantidad;
+          else sc.activaciones += f.cantidad;
+          sinClasificarPorMes.set(f.mes, sc);
+          continue;
+        }
+        const m = metodosPorMes.get(f.mes) ?? metodosVacios();
+        if (f.clase === 'cortesia') m.cortesia.cantidad += f.cantidad;
+        else {
+          m[f.clase].monto += Number(f.total);
+          m[f.clase].cantidad += f.cantidad;
+        }
+        metodosPorMes.set(f.mes, m);
+      }
+      const porMes = new Map([...metodosPorMes].map(([clave, m]) => [clave, cifrasReales(m)]));
+      const vacio = cifrasReales(metodosVacios());
       // `total` repite el bruto (así lo leía la app antes de la comisión)
-      const conTotal = <T extends Cifras>(c: T) => ({ ...c, total: c.bruto });
+      const conTotal = <T extends CifrasReales>(c: T) => ({ ...c, total: c.bruto });
 
       // Los últimos 12 meses, el actual al final, con ceros donde no hubo movimiento
       const [anio, mes] = mesActual.split('-').map(Number);
-      const ultimos12 = Array.from({ length: 12 }, (_, i) => {
+      const claves12 = Array.from({ length: 12 }, (_, i) => {
         const d = new Date(Date.UTC(anio, mes - 1 - (11 - i), 1));
-        const clave = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-        return { mes: clave, ...conTotal(porMes.get(clave) ?? vacio) };
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
       });
+      const ultimos12 = claves12.map((clave) => ({ mes: clave, ...conTotal(porMes.get(clave) ?? vacio) }));
 
-      // Por año: desde el primero con movimiento hasta el actual, sin huecos (la comisión es la suma de la de sus meses)
-      const sumar = (filas: Cifras[]) =>
-        filas.reduce<Cifras>(
-          (t, f) => ({
-            bruto: t.bruto + f.bruto,
-            comisionPasarela: t.comisionPasarela + f.comisionPasarela,
-            neto: t.neto + f.neto,
-            activaciones: t.activaciones + f.activaciones,
-            cargosPagados: t.cargosPagados + f.cargosPagados,
-          }),
-          vacio,
-        );
+      // Por año: desde el primero con cualquier movimiento hasta el actual, sin huecos (la comisión es la de sus meses)
       const primero = meses.length ? Number(meses[0].mes.slice(0, 4)) : anio;
       const porAnio = Array.from({ length: anio - primero + 1 }, (_, i) => {
         const a = primero + i;
         const delAnio = [...porMes].filter(([clave]) => clave.startsWith(`${a}-`)).map(([, c]) => c);
-        return { anio: a, ...conTotal(sumar(delAnio)) };
+        return { anio: a, ...conTotal(sumarCifras(delAnio)) };
       });
 
       // El mejor mes y el mejor año de todo el historial (si hay empate, el más reciente); null si no hay ingresos
       const mejor = <T extends { bruto: number }>(filas: T[]) =>
         filas.reduce<T | null>((m, f) => (f.bruto > 0 && (!m || f.bruto >= m.bruto) ? f : m), null);
       const todosLosMeses = [...porMes].map(([clave, c]) => ({ mes: clave, ...conTotal(c) }));
-      const totales = sumar([...porMes.values()]);
+      const totales = sumarCifras([...porMes.values()]);
+      const sinClasificarTotal = [...sinClasificarPorMes.values()].reduce<SinClasificar>(
+        (t, f) => ({ total: t.total + f.total, activaciones: t.activaciones + f.activaciones, cargos: t.cargos + f.cargos }),
+        sinClasificarVacio(),
+      );
 
       // Negocios activos: profesionales cobrados, ingreso promedio, nivel y periodo
       const mensual = ingresoMensualDe(activos);
@@ -299,7 +375,8 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
       const delMes = new Map(cargos.map((c) => [c.estado, { cantidad: c.cantidad, total: Number(c.total) }]));
 
       return {
-        estimado: true,
+        // total, bruto, comisión, neto, porMes, porAnio, mejorMes y mejorAnio son pagos reales (antes eran estimados)
+        estimado: false,
         moneda: 'COP',
         total: totales.bruto,
         ...totales,
@@ -307,7 +384,13 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
         porAnio,
         mejorMes: mejor(todosLosMeses),
         mejorAnio: mejor(porAnio),
-        // Negocios activos hoy (ingreso mensual estimado: el plan anual cuenta 1/12)
+        // Movimientos sin método de pago: no se sabe si se cobraron. Valen el precio de lista y no suman a los reales.
+        sinClasificar: {
+          ...sinClasificarTotal,
+          porMes: claves12.map((clave) => ({ mes: clave, ...(sinClasificarPorMes.get(clave) ?? sinClasificarVacio()) })),
+          nota: 'Activaciones sin método de pago (panel anterior, comando dev:activar-plan, históricas y las del flujo manual retirado) y cargos marcados como pagados por comando, al precio de lista. No se sabe si se cobraron: no suman a los ingresos reales.',
+        },
+        // Negocios activos hoy (proyección estimada: el plan anual cuenta 1/12)
         profesionales: {
           cobradosEnTotal: profesionalesCobrados,
           promedioPorNegocio: totalActivos ? Math.round((profesionalesCobrados / totalActivos) * 10) / 10 : null,
@@ -338,7 +421,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
           pendientes: delMes.get('pendiente') ?? { cantidad: 0, total: 0 },
           pagados: delMes.get('pagado') ?? { cantidad: 0, total: 0 },
         },
-        nota: 'Estimado: suma el precio de cada activación de plan (el anual cuenta completo el mes en que se activa) y cada cargo proporcional pagado, menos la comisión estimada de la pasarela (2,65 % + $700 por transacción, más 19 % de IVA sobre la comisión). No son pagos reales. Las activaciones anteriores al historial solo incluyen la última de cada negocio.',
+        nota: 'Ingresos reales: lo cobrado por la pasarela (menos su comisión estimada: 2,65 % + $700 por transacción, más 19 % de IVA) y los pagos manuales por transferencia o en efectivo con el monto registrado. Un plan anual cuenta completo el mes en que se paga. Las cortesías no son ingreso. Lo que no tiene método de pago va aparte en "sinClasificar". Profesionales, ingreso promedio y negocios por profesionales son una proyección estimada de los negocios activos.',
       };
     },
 
@@ -375,6 +458,8 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
         ...base,
         categoria: n.categoria,
         direccion: n.direccion,
+        // WhatsApp de contacto del negocio (no un teléfono personal de la administradora)
+        contacto: { whatsapp: n.whatsapp_contacto, whatsappUrl: enlaceWhatsapp(n.whatsapp_contacto) },
         administradora: { nombre: n.nombre_administradora, correo },
         suscripcion: detalleSuscripcion(n),
         suspension: n.suspendida_en ? { desde: aIsoEnZona(n.suspendida_en, n.zona_horaria), motivo: n.suspension_motivo } : null,
@@ -405,10 +490,12 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
     },
 
     // Activa o renueva el plan (misma regla que el comando dev:activar-plan): el precio y el nivel salen de los profesionales activos.
+    // Con metodoPago es un pago manual (origen 'manual'): guarda el método, lo cobrado y la referencia. Sin metodoPago
+    // (panel de antes) se comporta como siempre (origen 'panel'). En los dos casos guarda quién lo registró.
     async activarPlan(
       admin: SesionSuperadmin,
       id: string,
-      d: { periodo: Periodo; motivo?: string },
+      d: { periodo: Periodo; motivo?: string; metodoPago?: MetodoPagoManual; montoCobrado?: number; referenciaPago?: string },
     ) {
       await enTransaccion(pool, async (tx) => {
         const empresa = await empresaBloqueada(tx, id);
@@ -416,7 +503,12 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
           throw errores.conflicto('Este negocio está cancelado (su cuenta fue eliminada) y no se puede activar.');
         }
         const antes = (await repositorio.buscarNegocio(tx, id))!;
-        await activarPlanEmpresa(tx, id, d.periodo, 'panel');
+        await activarPlanEmpresa(tx, id, d.periodo, d.metodoPago ? 'manual' : 'panel', undefined, {
+          metodoPago: d.metodoPago,
+          montoCobrado: d.montoCobrado,
+          referenciaPago: d.referenciaPago,
+          registradoPor: admin.correo,
+        });
         const despues = (await repositorio.buscarNegocio(tx, id))!;
         await repositorio.registrarActividad(tx, {
           superadminId: admin.id,
@@ -427,6 +519,12 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos }: Dep
           detalle: {
             antes: { estado: antes.estado, planEquipo: antes.plan_equipo, plan: antes.periodo, fechaFin: antes.fecha_fin },
             despues: { estado: despues.estado, planEquipo: despues.plan_equipo, plan: despues.periodo, fechaFin: despues.fecha_fin },
+            // null en las activaciones sin método (panel de antes)
+            pago: {
+              metodo: d.metodoPago ?? null,
+              monto: d.montoCobrado ?? null,
+              referencia: d.referenciaPago ?? null,
+            },
           },
         });
       });
