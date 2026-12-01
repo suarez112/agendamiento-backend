@@ -278,7 +278,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
       const ingreso = ingresoMensualDe(e.activosPorProfesionales);
       return {
         negociosNuevosPorMes: e.nuevosPorMes,
-        negociosPorEstado: ['prueba', 'activo', 'vencido', 'suspendido'].map((estado) => ({
+        negociosPorEstado: ['prueba', 'activo', 'vencido', 'suspendido', 'cancelado'].map((estado) => ({
           estado,
           total: porEstado.get(estado) ?? 0,
         })),
@@ -450,6 +450,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
         activos: r.activos,
         vencidos: r.vencidos,
         suspendidos: r.suspendidos,
+        cancelados: r.cancelados,
         nuevosEsteMes: r.nuevos_mes,
         porVencerEn7Dias: r.por_vencer,
         citasHoy: r.citas_hoy,

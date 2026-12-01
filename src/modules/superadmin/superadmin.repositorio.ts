@@ -230,7 +230,7 @@ export const buscarPago = async (db: Consultable, referencia: string) =>
 
 // ---- Negocios ----
 
-export const ESTADOS_NEGOCIO = ['prueba', 'activo', 'vencido', 'suspendido', 'por_vencer'] as const;
+export const ESTADOS_NEGOCIO = ['prueba', 'activo', 'vencido', 'suspendido', 'cancelado', 'por_vencer'] as const;
 export type EstadoNegocio = (typeof ESTADOS_NEGOCIO)[number];
 // Días restantes a partir de los cuales un negocio cuenta como "por vencer"
 export const DIAS_POR_VENCER = 7;
@@ -248,7 +248,9 @@ const NEGOCIOS = `(
          -- Fin real de la prueba o del plan, cualquiera sea el estado guardado (un vencido también lo tiene).
          -- Solo informativo: "fin", "dias" y los filtros siguen con la regla de siempre.
          f.fin_real, f.fin_real - f.hoy AS dias_fin_real,
+         -- Un negocio suspendido sigue como "suspendido"; uno cancelado (cuenta eliminada) es "cancelado", no "vencido"
          CASE WHEN e.suspendida_en IS NOT NULL THEN 'suspendido'
+              WHEN e.estado_suscripcion = 'cancelada' THEN 'cancelado'
               WHEN e.estado_suscripcion IN ('trial', 'activa') AND (f.fin IS NULL OR f.fin > f.hoy)
                 THEN CASE e.estado_suscripcion WHEN 'trial' THEN 'prueba' ELSE 'activo' END
               ELSE 'vencido' END AS estado,
@@ -291,7 +293,7 @@ export type FilaNegocio = {
   departamento: string | null;
   plan_equipo: string;
   periodo: 'mensual' | 'anual' | null;
-  estado: 'prueba' | 'activo' | 'vencido' | 'suspendido';
+  estado: 'prueba' | 'activo' | 'vencido' | 'suspendido' | 'cancelado';
   dias: number | null;
   registro: string;
   equipo_activo: number;
@@ -334,6 +336,7 @@ export const resumenPlataforma = async (db: Consultable) =>
       activos: number;
       vencidos: number;
       suspendidos: number;
+      cancelados: number;
       nuevos_mes: number;
       por_vencer: number;
       citas_hoy: number;
@@ -343,6 +346,7 @@ export const resumenPlataforma = async (db: Consultable) =>
               count(*) FILTER (WHERE estado = 'activo')::int AS activos,
               count(*) FILTER (WHERE estado = 'vencido')::int AS vencidos,
               count(*) FILTER (WHERE estado = 'suspendido')::int AS suspendidos,
+              count(*) FILTER (WHERE estado = 'cancelado')::int AS cancelados,
               count(*) FILTER (WHERE to_char(registro, 'YYYY-MM') = to_char(hoy, 'YYYY-MM'))::int AS nuevos_mes,
               count(*) FILTER (WHERE estado IN ('prueba', 'activo') AND dias IS NOT NULL AND dias <= $1::int)::int AS por_vencer,
               (SELECT count(*)::int FROM citas c JOIN empresas ce ON ce.id = c.empresa_id
