@@ -14,6 +14,8 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 - S7. "GET /superadmin/tarifas (historial y cuál es la vigente)", "POST /superadmin/tarifas (crea una fila nueva)", solo superadmin, con registro en actividad_superadmin. "Ningún PUT/PATCH/DELETE."
 - S8. Pruebas obligatorias (tarifa inicial = precios de hoy; orden pendiente con su monto original; /planes = orden nueva; programada no se usa antes; redondeo; no editar/borrar y solo superadmin; webhook rechaza monto distinto; todo lo existente pasa).
 
+- S9 (L2). "cargo_minimo debe ser menor o igual a precio_adicional. Si no, responde 400 con mensaje claro en español. Agrega la prueba (caso válido, igual, y mayor)". En /planes, agregar lo que el frontend repite por su cuenta (CARGO_MINIMO) "sin romper lo que ya lee la app".
+
 ## Tasks
 
 | ID | Specs | Ruta | Estado |
@@ -22,6 +24,7 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 | T2 | S2, S5 | inline | hecho: `src/config/planes.ts` (cálculo con tarifa, `dividirRedondeando`, `aCentavos`), `src/modules/tarifas/tarifas.ts` |
 | T3 | S3, S4 | inline | hecho: `pagos.servicio.ts`, `activacion.ts`, `cobro.ts` (`tarifaDelPeriodo`) |
 | T4 | S6, S7 | inline | hecho: `tarifas.ts` + `superadmin.rutas.ts` |
+| T6 | S9 | inline | hecho: refine en `esquemaCrearTarifa` y `cargoMinimo` en `/planes` (`test/tarifas.test.ts`, 3 pruebas nuevas) |
 | T5 | S8 | inline | hecho: `test/tarifas.test.ts` (15 pruebas) y pruebas existentes adaptadas (`test/apoyo/tarifaInicial.ts`) |
 
 ## Log
@@ -30,3 +33,4 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 - Decisiones: precios en pesos enteros (`integer`); descuento `numeric(5,4)`; el redondeo usa aritmética entera (mitad hacia arriba), equivalente a `Math.round` de antes con la tarifa inicial. Caché de 5 s **por pool** (las transacciones leen siempre de la base) y que no pasa del inicio de una programada. `vigenteDesde` en el pasado se rechaza (tolerancia de 1 minuto, que cuenta como "ahora"). Relleno de la migración: solo filas cuyo precio coincide exactamente con la tarifa inicial. CHECK de profesionales de `ordenes_pago` 1-10 → 1-50. Un negocio con más profesionales que el tope de una tarifa nueva puede pagar por los suyos.
 - S4: se usa la tarifa de la última activación del negocio; si no tiene `tarifa_id` (anterior al historial), la vigente.
 - Verificación (2026-12-03): `npm run typecheck` limpio; `npm test` 577 de 577 (562 anteriores + 15 nuevas). La prueba de la migración 038 se limitó a aplicar hasta la 038 (la 039 amarra filas a la tarifa inicial y tiene su propia prueba).
+- L2 (2026-12-03): pedido del usuario: validar cargo_minimo <= precio_adicional (400) con pruebas, y reportar los JSON de /planes y /superadmin/tarifas para el frontend. Se agregó `cargoMinimo` a /planes (campo nuevo, nada se quitó). La validación es solo en el código (la migración 039 no se edita).

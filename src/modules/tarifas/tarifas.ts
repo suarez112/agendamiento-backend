@@ -91,6 +91,8 @@ const MENSAJE_DESCUENTO = 'El descuento anual debe ser un número entre 0 y 0.5 
 const MENSAJE_MAXIMO = 'El máximo de profesionales debe ser un número entero entre 1 y 50';
 const MENSAJE_VIGENCIA = 'La fecha "vigenteDesde" debe ser una fecha y hora ISO 8601 con zona (ej. 2027-01-01T00:00:00-05:00)';
 const MENSAJE_MOTIVO = 'El campo "motivo" es obligatorio';
+export const MENSAJE_CARGO_MINIMO =
+  'El cargo mínimo no puede ser mayor que el precio del profesional adicional ("cargoMinimo" debe ser menor o igual que "precioProfesionalAdicional")';
 
 export const esquemaCrearTarifa = z.object(
   {
@@ -108,7 +110,12 @@ export const esquemaCrearTarifa = z.object(
     motivo: z.string({ error: MENSAJE_MOTIVO }).trim().min(1, MENSAJE_MOTIVO).max(300, 'El motivo admite máximo 300 caracteres'),
   },
   { error: 'Envía los valores de la tarifa' },
-);
+)
+  // Un cargo proporcional nunca debe poder superar el precio completo de un profesional adicional
+  .refine((t) => t.cargoMinimo <= t.precioProfesionalAdicional, {
+    message: MENSAJE_CARGO_MINIMO,
+    path: ['cargoMinimo'],
+  });
 export type DatosTarifa = z.infer<typeof esquemaCrearTarifa>;
 
 // Margen para relojes un poco desfasados: una fecha "de ahora mismo" enviada por la app no se rechaza

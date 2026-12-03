@@ -136,6 +136,7 @@ describe('tarifas: inicial, permisos, validaciones e historial', () => {
       maximoProfesionales: 10,
       maximoAdminsSinAtender: 2,
       descuentoAnual: 0.1,
+      cargoMinimo: 10000,
       niveles: [
         { id: 'emprendedor', nombre: 'Emprendedor', profesionalesDesde: 1, profesionalesHasta: 1 },
         { id: 'equipo', nombre: 'Equipo', profesionalesDesde: 2, profesionalesHasta: 5 },
@@ -281,6 +282,43 @@ describe('tarifas: inicial, permisos, validaciones e historial', () => {
     assert.equal(actividad[0].motivo, NUEVA.motivo);
     assert.equal(actividad[0].detalle.tarifa.precioPrimerProfesional, 40000);
     assert.equal(actividad[0].detalle.anteriorVigente.precioPrimerProfesional, 35000);
+  });
+});
+
+describe('tarifas: el cargo mínimo no puede superar el precio del profesional adicional', () => {
+  let ctx: Contexto;
+  let superadmin: string;
+  before(async () => {
+    ctx = await iniciar({ entorno: { URL_PAGOS, PROVEEDOR_PAGO: 'simulado' } });
+    superadmin = await crearSuperadmin(ctx);
+  });
+  after(() => ctx.cerrar());
+
+  const cuantas = async () => (await filas(ctx, 'SELECT count(*)::int AS n FROM tarifas'))[0].n as number;
+
+  test('mayor: 400 con mensaje claro y no se guarda nada', async () => {
+    const r = await crearTarifa(ctx, superadmin, { ...NUEVA, precioProfesionalAdicional: 30000, cargoMinimo: 30001 });
+    assert.equal(r.estado, 400);
+    assert.equal(
+      r.json.error,
+      'El cargo mínimo no puede ser mayor que el precio del profesional adicional ("cargoMinimo" debe ser menor o igual que "precioProfesionalAdicional")',
+    );
+    assert.equal(await cuantas(), 1);
+    assert.equal((await filas(ctx, "SELECT count(*)::int AS n FROM actividad_superadmin WHERE accion = 'crear_tarifa'"))[0].n, 0);
+  });
+
+  test('igual: se acepta', async () => {
+    const r = await crearTarifa(ctx, superadmin, { ...NUEVA, precioProfesionalAdicional: 30000, cargoMinimo: 30000 });
+    assert.equal(r.estado, 201, r.texto);
+    assert.equal(r.json.tarifa.cargoMinimo, 30000);
+    assert.equal(await cuantas(), 2);
+  });
+
+  test('menor: se acepta y /planes muestra el cargo mínimo nuevo', async () => {
+    const r = await crearTarifa(ctx, superadmin, { ...NUEVA, precioProfesionalAdicional: 30000, cargoMinimo: 5000 });
+    assert.equal(r.estado, 201, r.texto);
+    assert.equal(await cuantas(), 3);
+    assert.equal((await pedir(ctx, '/api/v1/planes')).json.cargoMinimo, 5000);
   });
 });
 
