@@ -15,6 +15,7 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 - S8. Pruebas obligatorias (tarifa inicial = precios de hoy; orden pendiente con su monto original; /planes = orden nueva; programada no se usa antes; redondeo; no editar/borrar y solo superadmin; webhook rechaza monto distinto; todo lo existente pasa).
 
 - S9 (L2). "cargo_minimo debe ser menor o igual a precio_adicional. Si no, responde 400 con mensaje claro en español. Agrega la prueba (caso válido, igual, y mayor)". En /planes, agregar lo que el frontend repite por su cuenta (CARGO_MINIMO) "sin romper lo que ya lee la app".
+- S10 (L3). "Separa de reajustarCobro la parte que calcula días del periodo y la tarifa del negocio, para que UNA SOLA función dé el cargo"; en /funciones un objeto "proximoProfesional" con "cargoHoy (número o null …), nuevoValorPeriodo, periodo, diasRestantes, diasPeriodo, cargoMinimo. Mismos números que se cobrarían de verdad." Nivel Pro siguiendo maximoProfesionales "si es fácil y no rompe nada".
 
 ## Tasks
 
@@ -25,6 +26,7 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 | T3 | S3, S4 | inline | hecho: `pagos.servicio.ts`, `activacion.ts`, `cobro.ts` (`tarifaDelPeriodo`) |
 | T4 | S6, S7 | inline | hecho: `tarifas.ts` + `superadmin.rutas.ts` |
 | T6 | S9 | inline | hecho: refine en `esquemaCrearTarifa` y `cargoMinimo` en `/planes` (`test/tarifas.test.ts`, 3 pruebas nuevas) |
+| T7 | S10 | inline | hecho: `calcularCargos` único en `cobro.ts` (cobro real y vista previa), `proximoProfesional` en `/funciones`, Pro hasta el máximo de la tarifa (`test/proximoProfesional.test.ts`, 7 pruebas) |
 | T5 | S8 | inline | hecho: `test/tarifas.test.ts` (15 pruebas) y pruebas existentes adaptadas (`test/apoyo/tarifaInicial.ts`) |
 
 ## Log
@@ -34,3 +36,4 @@ Rama: `feat/tarifas-historial` (creada desde `fix/superadmin-estado-cancelado`; 
 - S4: se usa la tarifa de la última activación del negocio; si no tiene `tarifa_id` (anterior al historial), la vigente.
 - Verificación (2026-12-03): `npm run typecheck` limpio; `npm test` 577 de 577 (562 anteriores + 15 nuevas). La prueba de la migración 038 se limitó a aplicar hasta la 038 (la 039 amarra filas a la tarifa inicial y tiene su propia prueba).
 - L2 (2026-12-03): pedido del usuario: validar cargo_minimo <= precio_adicional (400) con pruebas, y reportar los JSON de /planes y /superadmin/tarifas para el frontend. Se agregó `cargoMinimo` a /planes (campo nuevo, nada se quitó). La validación es solo en el código (la migración 039 no se edita).
+- L3 (2026-12-03): pedido del usuario: exponer el cargo proporcional calculado (S10). Pro sigue el máximo de la tarifa en /planes y /funciones; /suscripcion y el superadmin conservan cupo 10.

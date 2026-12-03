@@ -1,13 +1,13 @@
 import { type RequestHandler, Router } from 'express';
 import type pg from 'pg';
 import { FUNCIONES, type IdFuncion, incluyeFuncion, planDeFuncion } from '../../config/funciones.js';
-import { buscarPlan, MAX_ADMINS_SIN_ATENDER, PLANES, precioPara, precioPuesto } from '../../config/planes.js';
+import { buscarPlan, MAX_ADMINS_SIN_ATENDER, PLANES, precioPara, precioPuesto, profesionalesHastaNivel } from '../../config/planes.js';
 import { tarifaVigente } from '../tarifas/tarifas.js';
 import type { Consultable } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { sesionDe } from '../auth/guardias.js';
 import type { Guardias } from '../auth/guardias.js';
-import { contarEquipoCobrable } from '../empresas/cobro.js';
+import { contarEquipoCobrable, simularAgregarProfesional } from '../empresas/cobro.js';
 import { empresaDeSesion } from '../empresas/suscripcion.js';
 
 // Nivel de la empresa (automático según sus profesionales cobrados). En la prueba gratuita también cuenta
@@ -48,10 +48,14 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
       const { cobrados, adminsSinAtender } = await contarEquipoCobrable(pool, empresaId);
       const tarifa = await tarifaVigente(pool);
       const lleno = cobrados >= tarifa.maxProfesionales;
+      const hasta = profesionalesHastaNivel(plan, tarifa.maxProfesionales);
+      const proximo = lleno ? null : await simularAgregarProfesional(pool, empresaId);
+      // Sin plan pagado se muestra el precio mensual (lo que la app ofrece por defecto)
+      const periodoProximo = proximo ? (proximo.periodo?.plan ?? proximo.planSuscripcion ?? 'mensual') : null;
       return {
-        plan: { id: plan.id, nombre: plan.nombre, cupo: plan.cupo },
+        plan: { id: plan.id, nombre: plan.nombre, cupo: hasta },
         // Mismo dato que "plan": el nivel que se asigna solo según los profesionales cobrados
-        nivel: { id: plan.id, nombre: plan.nombre, profesionalesDesde: plan.personasDesde, profesionalesHasta: plan.cupo },
+        nivel: { id: plan.id, nombre: plan.nombre, profesionalesDesde: plan.personasDesde, profesionalesHasta: hasta },
         enPrueba,
         profesionales: {
           cobrados,
@@ -67,6 +71,22 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
           siguienteProfesionalMensual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'mensual'),
           siguienteProfesionalAnual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'anual'),
         },
+        // Qué pasa si se agrega un profesional que atiende clientes: el cargo de hoy sale de la MISMA función que crea
+        // el cargo real (simularAgregarProfesional / reajustarCobro). null si ya está en el máximo de la tarifa.
+        proximoProfesional:
+          proximo && periodoProximo
+            ? {
+                // null si no se cobra nada ahora: prueba, vencido, sin plan pagado o con puestos pagados libres
+                cargoHoy: proximo.cargos.length ? proximo.cargos.reduce((suma, c) => suma + c.monto, 0) : null,
+                // Lo que pagará por periodo al renovar con el profesional nuevo (tarifa vigente)
+                nuevoValorPeriodo: precioPara(tarifa, proximo.cobrados + 1, periodoProximo),
+                periodo: periodoProximo,
+                diasRestantes: proximo.periodo?.diasRestantes ?? null,
+                diasPeriodo: proximo.periodo?.diasPeriodo ?? null,
+                // Mínimo de la tarifa con la que se cobra el cargo (la del periodo pagado; sin periodo, la vigente)
+                cargoMinimo: (proximo.tarifa ?? tarifa).cargoProporcionalMinimo,
+              }
+            : null,
         funciones: (Object.keys(FUNCIONES) as IdFuncion[]).map((id) => {
           const minimo = planDeFuncion(id);
           return {

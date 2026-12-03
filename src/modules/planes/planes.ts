@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Consultable } from '../../db/pool.js';
-import { MAX_ADMINS_SIN_ATENDER, PLANES, precioPara } from '../../config/planes.js';
+import { MAX_ADMINS_SIN_ATENDER, PLANES, precioPara, profesionalesHastaNivel } from '../../config/planes.js';
 import { tarifaVigente } from '../tarifas/tarifas.js';
 
 // Cobro por profesional, niveles y lo que cuesta cada cantidad de profesionales, con la tarifa vigente.
@@ -16,7 +16,7 @@ export const resumenDePlanes = async (db: Consultable) => {
     descuentoAnual: tarifa.descuentoAnual,
     // Mínimo de un cargo proporcional al agregar un profesional a mitad del periodo (tarifa vigente)
     cargoMinimo: tarifa.cargoProporcionalMinimo,
-    niveles: PLANES.map((p) => ({ id: p.id, nombre: p.nombre, profesionalesDesde: p.personasDesde, profesionalesHasta: p.cupo })),
+    niveles: PLANES.map((p) => ({ id: p.id, nombre: p.nombre, profesionalesDesde: p.personasDesde, profesionalesHasta: profesionalesHastaNivel(p, tarifa.maxProfesionales) })),
     precios: Array.from({ length: tarifa.maxProfesionales }, (_, i) => ({
       profesionales: i + 1,
       mensual: precioPara(tarifa, i + 1, 'mensual'),

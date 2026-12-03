@@ -103,3 +103,8 @@ export const planSiguiente = (id: string): Plan | undefined => PLANES[PLANES.fin
 
 // Posición del nivel de menor a mayor (para comparar niveles)
 export const nivelDePlan = (id: string) => PLANES.findIndex((p) => p.id === id);
+
+// Hasta cuántos profesionales llega un nivel. El último (Pro) llega al máximo de la tarifa: si el dueño sube el
+// máximo a 15, Pro es "6 a 15" (planParaPersonas ya devuelve Pro con más de 10). Los demás niveles no cambian.
+export const profesionalesHastaNivel = (plan: Plan, maxProfesionales: number) =>
+  plan.id === PLANES[PLANES.length - 1].id ? Math.max(plan.personasDesde, maxProfesionales) : plan.cupo;
