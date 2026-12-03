@@ -5,6 +5,7 @@ import { comisionPasarela, precioPara } from '../src/config/planes.js';
 import { aplicarMigraciones } from '../src/db/migraciones.js';
 import { crearBaseDePrueba, fechaEnDias } from './apoyo/baseDePrueba.js';
 import { type Contexto, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const CORREO_SUPERADMIN = 'superadmin@plataforma.co';
 let contadorCorreo = 0;
@@ -33,7 +34,8 @@ describe('migración 038: pagos reales', () => {
         );
       const antes = await foto();
 
-      await aplicarMigraciones(base.pool);
+      // Solo la 038: la 039 (tarifas) sí amarra las filas a la tarifa inicial y tiene su propia prueba
+      await aplicarMigraciones(base.pool, { hasta: '038' });
 
       const despues = await foto();
       assert.equal(despues.length, antes.length);
@@ -91,7 +93,7 @@ describe('superadmin: activar plan con pago manual', () => {
     assert.equal(a.monto_cobrado, null);
     assert.equal(a.referencia_pago, null);
     assert.equal(a.registrado_por, CORREO_SUPERADMIN);
-    assert.equal(a.precio, precioPara(1, 'mensual'));
+    assert.equal(a.precio, precioPara(TARIFA_INICIAL, 1, 'mensual'));
   });
 
   test('cortesía: guarda monto 0 aunque llegue otro monto, origen manual', async () => {
@@ -249,7 +251,7 @@ describe('superadmin: ingresos reales', () => {
 
     const despues = (await pedir(ctx, '/api/v1/superadmin/ingresos', { token })).json;
     assert.equal(despues.porMetodo.pasarela.cantidad, antes.porMetodo.pasarela.cantidad + 1);
-    assert.equal(despues.porMetodo.pasarela.monto, antes.porMetodo.pasarela.monto + precioPara(2, 'mensual'));
+    assert.equal(despues.porMetodo.pasarela.monto, antes.porMetodo.pasarela.monto + precioPara(TARIFA_INICIAL, 2, 'mensual'));
     assert.equal(despues.sinClasificar.total, antes.sinClasificar.total);
   });
 

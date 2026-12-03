@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import {
   buscarPlan,
-  COBRO,
   comisionPasarela,
   planParaPersonas,
   precioAnualDe,
@@ -11,6 +10,7 @@ import {
   precioPuesto,
 } from '../src/config/planes.js';
 import { type Contexto, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const MAXIMO_PROFESIONALES = `Un negocio puede tener hasta 10 profesionales que atienden clientes. Para agregar a alguien más, quita primero a quien ya no trabaje en el negocio.`;
 const MAXIMO_ADMINS = 'Solo puedes tener hasta 2 administradores que no atienden clientes.';
@@ -18,21 +18,21 @@ const MAXIMO_ADMINS = 'Solo puedes tener hasta 2 administradores que no atienden
 // Precios y niveles (funciones puras)
 describe('precios por profesional y niveles', () => {
   test('el primer profesional cuesta $35.000 y cada adicional $25.000; un negocio paga como mínimo uno', () => {
-    assert.equal(precioMensualPara(0), 35000);
-    assert.equal(precioMensualPara(1), 35000);
-    assert.equal(precioMensualPara(2), 60000);
-    assert.equal(precioMensualPara(5), 35000 + 4 * 25000);
-    assert.equal(precioMensualPara(10), 35000 + 9 * 25000);
-    assert.equal(precioPuesto(1, 'mensual'), COBRO.precioPrimerProfesional);
-    assert.equal(precioPuesto(7, 'mensual'), COBRO.precioProfesionalAdicional);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 0), 35000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 1), 35000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 2), 60000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 5), 35000 + 4 * 25000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 10), 35000 + 9 * 25000);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 1, 'mensual'), TARIFA_INICIAL.precioPrimerProfesional);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 7, 'mensual'), TARIFA_INICIAL.precioProfesionalAdicional);
   });
 
   test('el precio anual es el mensual por 12 con 10 % de descuento', () => {
-    assert.equal(precioAnualDe(35000), 378000);
-    assert.equal(precioPara(1, 'anual'), 378000);
-    assert.equal(precioPara(2, 'anual'), 648000);
-    assert.equal(precioPuesto(2, 'anual'), 270000);
-    for (let n = 1; n <= 10; n++) assert.equal(precioPara(n, 'anual'), Math.round(precioMensualPara(n) * 12 * 0.9));
+    assert.equal(precioAnualDe(TARIFA_INICIAL, 35000), 378000);
+    assert.equal(precioPara(TARIFA_INICIAL, 1, 'anual'), 378000);
+    assert.equal(precioPara(TARIFA_INICIAL, 2, 'anual'), 648000);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 2, 'anual'), 270000);
+    for (let n = 1; n <= 10; n++) assert.equal(precioPara(TARIFA_INICIAL, n, 'anual'), Math.round(precioMensualPara(TARIFA_INICIAL, n) * 12 * 0.9));
   });
 
   test('los niveles salen solos: 1 Emprendedor, 2 a 5 Equipo, 6 a 10 Pro', () => {
@@ -120,7 +120,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
         assert.equal(f.plan.id, esperado[n]);
         assert.equal((await nivelEnBase(negocio)).plan_equipo, esperado[n]);
       }
-      assert.equal(f.precio.mensual, precioMensualPara(n));
+      assert.equal(f.precio.mensual, precioMensualPara(TARIFA_INICIAL, n));
     }
     // El 11.º no cabe
     const onceavo = await agregar(negocio);
@@ -206,7 +206,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     const [nuevo] = await agregarVarios(negocio, 1);
 
     const dias = await diasDelPeriodo(negocio);
-    const esperado = Math.max(COBRO.cargoProporcionalMinimo, Math.round((precioPuesto(2, 'mensual') * 15) / dias));
+    const esperado = Math.max(TARIFA_INICIAL.cargoProporcionalMinimo, Math.round((precioPuesto(TARIFA_INICIAL, 2, 'mensual') * 15) / dias));
     const [cargo, ...resto] = await cargos(negocio);
     assert.equal(resto.length, 0);
     assert.equal(Number(cargo.monto), esperado);
@@ -243,7 +243,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     await agregarVarios(mensual, 1);
     await pagarPlan(mensual, 'mensual', 1, 1);
     await agregarVarios(mensual, 1);
-    assert.equal(Number((await cargos(mensual))[0].monto), COBRO.cargoProporcionalMinimo, 'queda un día: se cobra el mínimo');
+    assert.equal(Number((await cargos(mensual))[0].monto), TARIFA_INICIAL.cargoProporcionalMinimo, 'queda un día: se cobra el mínimo');
 
     const anual = await registrar();
     await agregarVarios(anual, 1);
@@ -255,7 +255,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(filas.length, 2, 'un cargo por cada profesional de más');
     assert.deepEqual(
       filas.map((c) => Number(c.monto)),
-      [2, 3].map((k) => Math.max(COBRO.cargoProporcionalMinimo, Math.round((precioPuesto(k, 'anual') * 100) / dias))),
+      [2, 3].map((k) => Math.max(TARIFA_INICIAL.cargoProporcionalMinimo, Math.round((precioPuesto(TARIFA_INICIAL, k, 'anual') * 100) / dias))),
     );
     assert.deepEqual(filas.map((c) => c.concepto), [`Profesional 2 del plan anual: 100 de ${dias} días`, `Profesional 3 del plan anual: 100 de ${dias} días`]);
     assert.equal((await nivelEnBase(anual)).profesionales_pagados, 3);
@@ -285,7 +285,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.deepEqual(await cargos(negocio), [], 'los administradores que no atienden no generan cargos');
     const f = await funciones(negocio);
     assert.deepEqual([f.profesionales.cobrados, f.profesionales.adminsSinAtender], [2, 2]);
-    assert.equal(f.precio.mensual, precioMensualPara(2));
+    assert.equal(f.precio.mensual, precioMensualPara(TARIFA_INICIAL, 2));
 
     const tercero = await agregar(negocio, { rol: 'admin', atiendeClientes: false });
     assert.equal(tercero.estado, 409);
@@ -328,9 +328,9 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
       [['pagado', 'activacion'], ['pagado', 'activacion']],
     );
     const historial = await ctx.pool.query('SELECT plan_equipo, periodo, precio::int AS precio, profesionales, origen FROM activaciones_plan WHERE empresa_id = $1', [negocio.id]);
-    assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(3, 'mensual'), profesionales: 3, origen: 'panel' }]);
+    assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(TARIFA_INICIAL, 3, 'mensual'), profesionales: 3, origen: 'panel' }]);
     const suscripcion = await pedir(ctx, '/api/v1/admin/empresa/suscripcion', { token: negocio.token });
-    assert.equal(suscripcion.json.precioPeriodo, precioPara(3, 'mensual'));
+    assert.equal(suscripcion.json.precioPeriodo, precioPara(TARIFA_INICIAL, 3, 'mensual'));
     assert.deepEqual([suscripcion.json.profesionalesCobrados, suscripcion.json.profesionalesPagados], [3, 3]);
   });
 

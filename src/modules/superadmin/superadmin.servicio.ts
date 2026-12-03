@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { buscarPlan, COBRO, comisionPasarela, PLANES, planParaPersonas, precioMensualPara, precioPara } from '../../config/planes.js';
+import { buscarPlan, comisionPasarela, PLANES, planParaPersonas, precioMensualPara, precioPara, type Tarifa } from '../../config/planes.js';
 import { enTransaccion } from '../../db/pool.js';
 import { ZONA_PLATAFORMA } from '../../config/plataforma.js';
 import { ErrorApp, errores } from '../../shared/errores.js';
@@ -7,6 +7,7 @@ import { aIsoEnZona } from '../../shared/zonaHoraria.js';
 import { verificarContrasena } from '../auth/contrasenas.js';
 import { conContadorDeCuenta, type ServicioIntentos } from '../auth/intentos.js';
 import type { ServicioTokens } from '../auth/tokens.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 import { activarPlanEmpresa, type MetodoPagoManual, type Periodo } from '../empresas/activacion.js';
 import { enlaceWhatsapp } from '../empresas/empresas.servicio.js';
 import type { ServicioPagos } from '../pagos/pagos.servicio.js';
@@ -41,10 +42,10 @@ type GrupoActivos = { profesionales: number; periodo: 'mensual' | 'anual' | null
 
 // Ingreso mensual estimado de los negocios activos: precio de sus profesionales (el anual cuenta 1/12) y la
 // comisión de la pasarela de una transacción mensual por negocio. Los activos de antes de los planes (sin periodo) no cuentan.
-const ingresoMensualDe = (grupos: GrupoActivos[]) => {
+const ingresoMensualDe = (tarifa: Tarifa, grupos: GrupoActivos[]) => {
   const detalle = grupos.flatMap((g) => {
     if (!g.periodo) return [];
-    const porNegocio = g.periodo === 'mensual' ? precioMensualPara(g.profesionales) : precioPara(g.profesionales, 'anual') / 12;
+    const porNegocio = g.periodo === 'mensual' ? precioMensualPara(tarifa, g.profesionales) : precioPara(tarifa, g.profesionales, 'anual') / 12;
     return [
       {
         profesionales: g.profesionales,
@@ -123,7 +124,8 @@ const sumarCifras = (filas: CifrasReales[]) =>
     cifrasReales(metodosVacios()),
   );
 
-const armarNegocio = (n: FilaNegocio) => {
+// Con la tarifa vigente: precioMensual es lo que costaría hoy (estimado)
+const armarNegocio = (tarifa: Tarifa, n: FilaNegocio) => {
   const plan = buscarPlan(n.plan_equipo) ?? PLANES[PLANES.length - 1];
   return {
     id: n.id,
@@ -136,7 +138,7 @@ const armarNegocio = (n: FilaNegocio) => {
     diasRestantes: n.dias === null ? null : Math.max(0, n.dias),
     cupoUsado: n.cobrados,
     profesionales: n.cobrados,
-    precioMensual: precioMensualPara(n.cobrados),
+    precioMensual: precioMensualPara(tarifa, n.cobrados),
     administradores: n.administradores,
     empleados: n.empleados,
     administradoresSinAtender: n.administradores_sin_atender,
@@ -199,7 +201,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
     repositorio.listarActividad(pool, { ...filtros, ...aPagina(pagina) });
 
   // Negocio ya modificado, para devolverlo en la respuesta de cada acción
-  const negocioActual = async (id: string) => armarNegocio((await repositorio.buscarNegocio(pool, id))!);
+  const negocioActual = async (id: string) => armarNegocio(await tarifaVigente(pool), (await repositorio.buscarNegocio(pool, id))!);
 
   const empresaBloqueada = async (tx: pg.PoolClient, id: string) => {
     const empresa = await repositorio.buscarEmpresaParaCambio(tx, id);
@@ -275,7 +277,8 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
       const e = await repositorio.estadisticasPlataforma(pool);
       const porEstado = new Map(e.porEstado.map((f) => [f.estado, f.total]));
       const porPlan = new Map(e.porPlan.map((f) => [f.plan_equipo, f]));
-      const ingreso = ingresoMensualDe(e.activosPorProfesionales);
+      const tarifa = await tarifaVigente(pool);
+      const ingreso = ingresoMensualDe(tarifa, e.activosPorProfesionales);
       return {
         negociosNuevosPorMes: e.nuevosPorMes,
         negociosPorEstado: ['prueba', 'activo', 'vencido', 'suspendido', 'cancelado'].map((estado) => ({
@@ -324,10 +327,11 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
     // registro, comando, histórico) no se mezclan: van en "sinClasificar". Los datos de los negocios activos
     // (profesionales, ingreso promedio, por profesionales, mensual vs anual) siguen siendo una proyección estimada.
     async ingresos() {
+      const tarifa = await tarifaVigente(pool);
       const [{ meses, mesActual }, activos, porProfesionales, cargos] = await Promise.all([
         repositorio.ingresosPorMes(pool),
         repositorio.activosPorProfesionales(pool),
-        repositorio.negociosPorProfesionales(pool),
+        repositorio.negociosPorProfesionales(pool, tarifa.maxProfesionales),
         repositorio.cargosDelMes(pool),
       ]);
 
@@ -383,7 +387,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
       );
 
       // Negocios activos: profesionales cobrados, ingreso promedio, nivel y periodo
-      const mensual = ingresoMensualDe(activos);
+      const mensual = ingresoMensualDe(tarifa, activos);
       const conPeriodo = activos.filter((g) => g.periodo);
       const negociosActivos = conPeriodo.reduce((suma, g) => suma + g.negocios, 0);
       const profesionalesCobrados = activos.reduce((suma, g) => suma + g.cobrados_reales, 0);
@@ -418,9 +422,9 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
         },
         // Un grupo por cada número de profesionales cobrados (1 a 10; el nivel sale de ese número). Los negocios
         // se cuentan en cualquier estado; el ingreso es el mensual estimado de los activos del grupo.
-        negociosPorProfesionales: Array.from({ length: COBRO.maxProfesionales }, (_, i) => {
+        negociosPorProfesionales: Array.from({ length: tarifa.maxProfesionales }, (_, i) => {
           const profesionales = i + 1;
-          const ingreso = ingresoMensualDe(activos.filter((g) => g.profesionales === profesionales));
+          const ingreso = ingresoMensualDe(tarifa, activos.filter((g) => g.profesionales === profesionales));
           return {
             profesionales,
             nivel: planParaPersonas(profesionales).id,
@@ -459,7 +463,8 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
 
     async listarNegocios(filtros: { buscar?: string; estado?: EstadoNegocio }, pagina: Pagina) {
       const filas = await repositorio.listarNegocios(pool, { ...filtros, ...aPagina(pagina) });
-      return envolver(filas, filas.map(armarNegocio), pagina);
+      const tarifa = await tarifaVigente(pool);
+      return envolver(filas, filas.map((n) => armarNegocio(tarifa, n)), pagina);
     },
 
     // Solo cifras del negocio: nada de nombres ni teléfonos de sus clientes
@@ -471,7 +476,8 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
         repositorio.correoAdministradora(pool, id),
         actividadDe({ pagina: 1, limite: 10 }, { empresaId: id }),
       ]);
-      const base = armarNegocio(n);
+      const tarifa = await tarifaVigente(pool);
+      const base = armarNegocio(tarifa, n);
       return {
         ...base,
         categoria: n.categoria,
@@ -484,7 +490,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
         equipo: {
           activos: n.equipo_activo,
           cobrados: n.cobrados,
-          cupo: COBRO.maxProfesionales,
+          cupo: tarifa.maxProfesionales,
           administradores: n.administradores,
           empleados: n.empleados,
           administradoresSinAtender: n.administradores_sin_atender,

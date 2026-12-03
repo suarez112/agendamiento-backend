@@ -1,7 +1,8 @@
 import { type RequestHandler, Router } from 'express';
 import type pg from 'pg';
 import { FUNCIONES, type IdFuncion, incluyeFuncion, planDeFuncion } from '../../config/funciones.js';
-import { buscarPlan, COBRO, PLANES, precioPara, precioPuesto } from '../../config/planes.js';
+import { buscarPlan, MAX_ADMINS_SIN_ATENDER, PLANES, precioPara, precioPuesto } from '../../config/planes.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 import type { Consultable } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { sesionDe } from '../auth/guardias.js';
@@ -45,6 +46,8 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
     async deEmpresa(empresaId: string) {
       const { plan, enPrueba } = await planDeEmpresa(pool, empresaId);
       const { cobrados, adminsSinAtender } = await contarEquipoCobrable(pool, empresaId);
+      const tarifa = await tarifaVigente(pool);
+      const lleno = cobrados >= tarifa.maxProfesionales;
       return {
         plan: { id: plan.id, nombre: plan.nombre, cupo: plan.cupo },
         // Mismo dato que "plan": el nivel que se asigna solo según los profesionales cobrados
@@ -52,17 +55,17 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
         enPrueba,
         profesionales: {
           cobrados,
-          maximo: COBRO.maxProfesionales,
+          maximo: tarifa.maxProfesionales,
           adminsSinAtender,
-          maximoAdminsSinAtender: COBRO.maxAdminsSinAtender,
+          maximoAdminsSinAtender: MAX_ADMINS_SIN_ATENDER,
         },
         precio: {
           moneda: 'COP',
-          mensual: precioPara(cobrados, 'mensual'),
-          anual: precioPara(cobrados, 'anual'),
+          mensual: precioPara(tarifa, cobrados, 'mensual'),
+          anual: precioPara(tarifa, cobrados, 'anual'),
           // Lo que costaría el siguiente profesional (cargo completo del periodo, antes de prorratear)
-          siguienteProfesionalMensual: cobrados >= COBRO.maxProfesionales ? null : precioPuesto(cobrados + 1, 'mensual'),
-          siguienteProfesionalAnual: cobrados >= COBRO.maxProfesionales ? null : precioPuesto(cobrados + 1, 'anual'),
+          siguienteProfesionalMensual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'mensual'),
+          siguienteProfesionalAnual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'anual'),
         },
         funciones: (Object.keys(FUNCIONES) as IdFuncion[]).map((id) => {
           const minimo = planDeFuncion(id);

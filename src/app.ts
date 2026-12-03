@@ -53,6 +53,7 @@ import { crearRutasServicios } from './modules/servicios/servicios.rutas.js';
 import { crearServicioServicios } from './modules/servicios/servicios.servicio.js';
 import { crearRutasSuperadmin } from './modules/superadmin/superadmin.rutas.js';
 import { crearServicioSuperadmin } from './modules/superadmin/superadmin.servicio.js';
+import { crearServicioTarifas } from './modules/tarifas/tarifas.js';
 import { crearRutasUbicaciones } from './modules/ubicaciones/ubicaciones.js';
 import type { ProveedorPago } from './modules/pagos/proveedor.js';
 import { crearEnviadorCorreo, type EnviadorCorreo } from './shared/correo.js';
@@ -156,7 +157,7 @@ export const crearApp = ({
   app.use('/api/v1/auth', crearRutasAuth(auth, limitadores, intentosPorCuenta));
   app.use('/api/v1/cuentas', crearRutasCuentas(cuentas, recuperacion, crearServicioEliminacion({ pool, fotos: fotos.barberos }), guardiasCuenta, limitadores, intentosPorCuenta));
   app.use('/api/v1/ubicaciones', crearRutasUbicaciones());
-  app.use('/api/v1/planes', crearRutasPlanes());
+  app.use('/api/v1/planes', crearRutasPlanes(pool));
   // Pagos de la suscripción (administradores): con la pasarela (Wompi) y su webhook
   const servicioPagos = crearServicioPagos({ pool, proveedor: proveedorPago ?? undefined, urlPagos: entorno.URL_PAGOS, esDePrueba: proveedorPago ? proveedorPago.nombre === 'simulado' || proveedorDePagoEsDePrueba(entorno) : false });
   app.use('/api/v1/pagos', crearRutasPagos(servicioPagos, guardias, limitadores, proveedorPago ?? undefined));
@@ -167,7 +168,7 @@ export const crearApp = ({
   // Panel del dueño de la plataforma: sesión propia, con verificación en dos pasos
   app.use(
     '/api/v1/superadmin',
-    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin, pagos: servicioPagos }), categorias, limitadores),
+    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin, pagos: servicioPagos }), categorias, limitadores, crearServicioTarifas({ pool })),
   );
   // Celulares con sesión para recibir notificaciones push
   const titularDe = crearResolverTitular(auth, cuentas, tokens);

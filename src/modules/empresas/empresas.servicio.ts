@@ -12,9 +12,10 @@ import { marcarPaso } from './guia.js';
 import { armarHorario, guardarHorario, listarHorarios } from './horario.js';
 import { type AlmacenFotos, urlFoto } from './fotos.js';
 import type { FilaEmpresa, FilaPerfilEmpresa } from './empresas.repositorio.js';
-import { buscarPlan, COBRO, PLANES, precioPara } from '../../config/planes.js';
+import { buscarPlan, PLANES, precioPara } from '../../config/planes.js';
 import { INTERVALOS_MINUTOS } from '../citas/disponibilidad.js';
 import { reajustarCobro } from './cobro.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 import { DIAS_RECORDATORIO, estadoEfectivo, mensajeBloqueo } from './suscripcion.js';
 
 // Mismo formato que la restricción empresas_codigo_acceso_valido (migración 007)
@@ -262,6 +263,7 @@ export const crearServicioEmpresas = ({
       if (!s) throw errores.noEncontrado('Establecimiento no encontrado');
       const estado = estadoEfectivo(s);
       const plan = buscarPlan(s.plan_equipo) ?? PLANES[PLANES.length - 1];
+      const tarifa = await tarifaVigente(pool);
       const dias = estado === 'vencida' ? 0 : s.dias_restantes;
       const mostrarRecordatorio =
         estado === 'prueba' || (estado === 'activa' && dias !== null && dias <= DIAS_RECORDATORIO);
@@ -281,10 +283,11 @@ export const crearServicioEmpresas = ({
         // Nivel (automático según los profesionales cobrados) y cuántos profesionales se cobran hoy
         planEquipo: { id: plan.id, nombre: plan.nombre, cupo: plan.cupo },
         cupoUsado: s.profesionales_cobrados,
-        cupoDisponible: Math.max(0, COBRO.maxProfesionales - s.profesionales_cobrados),
+        cupoDisponible: Math.max(0, tarifa.maxProfesionales - s.profesionales_cobrados),
         profesionalesCobrados: s.profesionales_cobrados,
         profesionalesPagados: s.profesionales_pagados,
-        precioPeriodo: s.plan ? precioPara(s.profesionales_cobrados, s.plan) : null,
+        // Precio de renovar con los profesionales de hoy y la tarifa vigente
+        precioPeriodo: s.plan ? precioPara(tarifa, s.profesionales_cobrados, s.plan) : null,
         // Día del registro (zona del negocio): la cartera no acepta rangos que empiecen antes
         fechaRegistro: s.fecha_registro,
         zonaHoraria: s.zona_horaria,

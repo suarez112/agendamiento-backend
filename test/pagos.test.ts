@@ -6,6 +6,7 @@ import { crearServicioPagos } from '../src/modules/pagos/pagos.servicio.js';
 import type { ProveedorPago, ResultadoPago } from '../src/modules/pagos/proveedor.js';
 import { crearProveedorWompi } from '../src/modules/pagos/proveedorWompi.js';
 import { type Contexto, crearSuperadmin, iniciar, iniciarSesion, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const URL_PAGOS = 'https://app.agendaya.test/pagos';
 
@@ -45,14 +46,14 @@ describe('pagos con proveedor simulado', () => {
     const { token } = await negocioNuevo(ctx);
     const r = await crearOrden(ctx, token, { profesionales: 3, periodo: 'anual' });
     assert.equal(r.estado, 201);
-    assert.equal(r.json.monto, precioPara(3, 'anual'));
+    assert.equal(r.json.monto, precioPara(TARIFA_INICIAL, 3, 'anual'));
     assert.equal(r.json.moneda, 'COP');
     assert.equal(r.json.estado, 'pendiente');
     assert.equal(r.json.proveedor, 'simulado');
     assert.match(r.json.referencia, /^AGD-[A-Z0-9]+-[A-F0-9]{24}$/);
     assert.ok(r.json.urlPago.endsWith(`/api/v1/pagos/simulado/${r.json.referencia}`));
     const [fila] = await filas(ctx, 'SELECT monto_centavos, estado FROM ordenes_pago WHERE referencia = $1', [r.json.referencia]);
-    assert.equal(Number(fila.monto_centavos), precioPara(3, 'anual') * 100);
+    assert.equal(Number(fila.monto_centavos), precioPara(TARIFA_INICIAL, 3, 'anual') * 100);
     assert.equal(fila.estado, 'pendiente');
   });
 
@@ -117,7 +118,7 @@ describe('pagos con proveedor simulado', () => {
     const historial = await filas(ctx, 'SELECT precio, origen, profesionales FROM activaciones_plan WHERE empresa_id = $1', [empresaId]);
     assert.equal(historial.length, 1);
     assert.equal(historial[0].origen, 'pasarela');
-    assert.equal(Number(historial[0].precio), precioPara(2, 'mensual'));
+    assert.equal(Number(historial[0].precio), precioPara(TARIFA_INICIAL, 2, 'mensual'));
     assert.equal(historial[0].profesionales, 2);
 
     const actividad = await filas(ctx, 'SELECT accion, superadmin_correo, referencia FROM actividad_superadmin WHERE empresa_id = $1', [empresaId]);
@@ -129,7 +130,7 @@ describe('pagos con proveedor simulado', () => {
     // El panel del superadmin ve el ingreso (real: lo cobró la pasarela)
     const superadmin = await crearSuperadmin(ctx);
     const ingresos = await pedir(ctx, '/api/v1/superadmin/ingresos', { token: superadmin });
-    assert.ok(ingresos.json.bruto >= precioPara(2, 'mensual'));
+    assert.ok(ingresos.json.bruto >= precioPara(TARIFA_INICIAL, 2, 'mensual'));
   });
 
   test('una orden nunca se activa dos veces, ni confirmando varias veces a la vez', async () => {

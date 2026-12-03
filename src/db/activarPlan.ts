@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { cargarEntornoBaseDeDatos } from '../config/entorno.js';
 import { buscarPlan, precioPara } from '../config/planes.js';
+import { tarifaVigente } from '../modules/tarifas/tarifas.js';
 import { activarPlanEmpresa } from '../modules/empresas/activacion.js';
 import { buscarSuscripcion } from '../modules/empresas/empresas.repositorio.js';
 import { ErrorApp } from '../shared/errores.js';
@@ -50,19 +51,21 @@ try {
     console.error(`No existe un negocio con el código ${codigo}`);
     process.exitCode = 1;
   } else {
-    const precio = precioPara(antes.profesionales_cobrados, plan);
+    // La misma tarifa que se muestra en la pregunta es la que se usa al activar
+    const tarifa = await tarifaVigente(pool);
+    const precio = precioPara(tarifa, antes.profesionales_cobrados, plan);
     const aceptado = await confirmar(
       `¿Activar el plan ${plan} de ${previa.nombre} (${codigo}) por ${precio.toLocaleString('es-CO')} COP, con ${antes.profesionales_cobrados} profesional(es) cobrado(s)? ` +
         'Quedará como pagado sin un pago real.',
     );
     if (aceptado) {
       rows = await enTransaccion(pool, async (tx) => {
-        await activarPlanEmpresa(tx, previa.id, plan);
+        await activarPlanEmpresa(tx, previa.id, plan, 'comando', undefined, {}, tarifa);
         await registrarComando(tx, {
           comando: 'dev:activar-plan',
           accion: 'activar_plan',
           empresa: { id: previa.id, codigo_acceso: codigo, nombre: previa.nombre },
-          detalle: { periodo: plan, profesionales: antes.profesionales_cobrados, precio },
+          detalle: { periodo: plan, profesionales: antes.profesionales_cobrados, precio, tarifaId: tarifa.id },
         });
         return [previa];
       });
@@ -74,7 +77,7 @@ try {
     const s = (await buscarSuscripcion(pool, rows[0].id))!;
     console.log(
       `✔ ${rows[0].nombre} (${codigo}): nivel ${buscarPlan(s.plan_equipo)?.nombre ?? s.plan_equipo}, plan ${s.plan} activo ` +
-        `(${s.profesionales_cobrados} profesional(es) cobrado(s), ${precioPara(s.profesionales_cobrados, plan).toLocaleString('es-CO')} COP). ` +
+        `(${s.profesionales_cobrados} profesional(es) cobrado(s), ${precioPara(await tarifaVigente(pool), s.profesionales_cobrados, plan).toLocaleString('es-CO')} COP). ` +
         `Pago: ${s.fecha_pago}. Fin: ${s.fecha_fin}. Días restantes: ${s.dias_restantes}.` +
         (s.dias_prueba_sumados ? ` Días de prueba sumados: ${s.dias_prueba_sumados}.` : ''),
     );

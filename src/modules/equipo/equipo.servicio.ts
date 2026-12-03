@@ -78,7 +78,8 @@ export const crearServicioEquipo = ({ pool, fotos, tokens }: { pool: pg.Pool; fo
     const passwordHash = await cifrarContrasena(clave);
     const miembro = await enTransaccion(pool, async (tx) => {
       if (!(await repositorio.bloquearLimiteEquipo(tx, empresaId))) throw errores.noEncontrado('Establecimiento no encontrado');
-      validarTopes(
+      await validarTopes(
+        tx,
         await contarEquipoCobrable(tx, empresaId),
         datos.atiendeClientes ? { cobrados: 1 } : { adminsSinAtender: 1 },
       );
@@ -113,7 +114,7 @@ export const crearServicioEquipo = ({ pool, fotos, tokens }: { pool: pg.Pool; fo
         const atiende = cambios.atiendeClientes ?? actual.atiende_clientes;
         if (!esAdmin && !atiende) throw errores.solicitudInvalida(MENSAJE_SOLO_ADMIN_SIN_ATENDER);
         const sinAtender = (admin: boolean, atiendeAntes: boolean) => (admin && !atiendeAntes ? 1 : 0);
-        validarTopes(await contarEquipoCobrable(tx, sesion.empresaId), {
+        await validarTopes(tx, await contarEquipoCobrable(tx, sesion.empresaId), {
           cobrados: Number(atiende) - Number(actual.atiende_clientes),
           adminsSinAtender: sinAtender(esAdmin, atiende) - sinAtender(actual.es_admin, actual.atiende_clientes),
         });
@@ -181,7 +182,7 @@ export const crearServicioEquipo = ({ pool, fotos, tokens }: { pool: pg.Pool; fo
         resultado = await repositorio.cambiarPerfilDeCuenta(tx, sesion.empresaId, actual.id, pendientes > 0, false);
       } else {
         // Atender clientes lo cuenta como profesional cobrado
-        if (!(actual?.activo && actual.atiende_clientes)) validarTopes(await contarEquipoCobrable(tx, sesion.empresaId), { cobrados: 1 });
+        if (!(actual?.activo && actual.atiende_clientes)) await validarTopes(tx, await contarEquipoCobrable(tx, sesion.empresaId), { cobrados: 1 });
         if (actual) {
           resultado = await repositorio.cambiarPerfilDeCuenta(tx, sesion.empresaId, actual.id, true, true);
         } else {

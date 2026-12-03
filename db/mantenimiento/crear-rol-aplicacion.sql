@@ -5,7 +5,7 @@
 --   * Crea el rol "agendamiento_app" (o le cambia la contraseña si ya existe).
 --   * Le da SELECT, INSERT, UPDATE y DELETE en las tablas de la app y uso de las secuencias.
 --   * NO puede borrar tablas, crear tablas ni cambiar la estructura (no es dueño de nada).
---   * auditoria_autorizaciones y actividad_superadmin: solo SELECT e INSERT (sin UPDATE ni DELETE).
+--   * auditoria_autorizaciones, actividad_superadmin y tarifas: solo SELECT e INSERT (sin UPDATE ni DELETE).
 --   * Las tablas que se creen después con migraciones reciben estos permisos por defecto.
 --
 -- Cómo usarlo (pgAdmin):
@@ -59,8 +59,8 @@ BEGIN
   EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', rol);
   EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', rol);
 
-  -- 4. Tablas de solo inserción (la prueba legal y el registro del superadmin)
-  FOREACH tabla IN ARRAY ARRAY['auditoria_autorizaciones', 'actividad_superadmin'] LOOP
+  -- 4. Tablas de solo inserción (la prueba legal, el registro del superadmin y el historial de tarifas)
+  FOREACH tabla IN ARRAY ARRAY['auditoria_autorizaciones', 'actividad_superadmin', 'tarifas'] LOOP
     IF to_regclass(format('public.%I', tabla)) IS NOT NULL THEN
       EXECUTE format('REVOKE ALL ON public.%I FROM %I', tabla, rol);
       EXECUTE format('GRANT SELECT, INSERT ON public.%I TO %I', tabla, rol);

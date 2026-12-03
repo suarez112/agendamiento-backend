@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { COBRO } from '../../config/planes.js';
 import { errores } from '../../shared/errores.js';
 import { parsear } from '../../shared/http/validacion.js';
 import type { Limitadores } from '../../shared/http/limitadores.js';
@@ -14,7 +13,8 @@ const esquemaOrden = z.object({
     .number({ error: 'Indica cuántos profesionales quieres pagar' })
     .int('El número de profesionales debe ser un número entero')
     .min(1, 'Un negocio paga como mínimo un profesional')
-    .max(COBRO.maxProfesionales, `Un negocio puede tener hasta ${COBRO.maxProfesionales} profesionales`),
+    // Tope absoluto de la base; el de la tarifa vigente lo revisa el servicio
+    .max(50, 'Un negocio puede tener hasta 50 profesionales'),
   periodo: z.enum(['mensual', 'anual'], { error: 'El periodo debe ser "mensual" o "anual"' }),
 });
 

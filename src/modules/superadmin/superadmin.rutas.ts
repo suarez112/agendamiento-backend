@@ -8,6 +8,7 @@ import { parsear } from '../../shared/http/validacion.js';
 import { tokenDe } from '../auth/guardias.js';
 import { METODOS_PAGO_MANUAL } from '../empresas/activacion.js';
 import type { ServicioCategorias } from '../categorias/categorias.servicio.js';
+import { esquemaCrearTarifa, type ServicioTarifas } from '../tarifas/tarifas.js';
 import { ESTADOS_PQRS, TIPOS_PQRS } from '../pqrs/pqrs.repositorio.js';
 import { ESTADOS_NEGOCIO, ESTADOS_PAGO } from './superadmin.repositorio.js';
 import type { ServicioSuperadmin, SesionSuperadmin } from './superadmin.servicio.js';
@@ -193,6 +194,7 @@ export const crearRutasSuperadmin = (
   servicio: ServicioSuperadmin,
   categorias: ServicioCategorias,
   limitadores: Limitadores,
+  tarifas: ServicioTarifas,
 ) => {
   const rutas = Router();
 
@@ -297,6 +299,16 @@ export const crearRutasSuperadmin = (
   rutas.post('/pagos/:referencia/resincronizar', async (req, res) => {
     const { referencia } = parsear(esquemaReferenciaPago, req.params);
     res.json(await servicio.resincronizarPago(sesionDe(res), referencia));
+  });
+
+  // Tarifas: historial (con la vigente y las programadas) y crear una nueva. Las filas nunca se editan ni se borran:
+  // no hay PUT, PATCH ni DELETE.
+  rutas.get('/tarifas', async (_req, res) => {
+    res.json(await tarifas.listar());
+  });
+
+  rutas.post('/tarifas', async (req, res) => {
+    res.status(201).json(await tarifas.crear(sesionDe(res), parsear(esquemaCrearTarifa, req.body)));
   });
 
   rutas.get('/actividad', async (req, res) => {

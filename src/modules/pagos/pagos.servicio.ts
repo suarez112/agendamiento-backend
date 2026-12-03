@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
-import { buscarPlan, COBRO, type Periodo, precioPara } from '../../config/planes.js';
+import { aCentavos, buscarPlan, type Periodo, precioPara } from '../../config/planes.js';
 import { enTransaccion } from '../../db/pool.js';
 import { ErrorApp, errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
 import { activarPlanEmpresa } from '../empresas/activacion.js';
 import { contarEquipoCobrable } from '../empresas/cobro.js';
 import { registrarActividad } from '../superadmin/superadmin.repositorio.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 import type { EstadoPago, ProveedorPago, ResultadoPago } from './proveedor.js';
 
 export type Orden = {
@@ -33,10 +34,11 @@ type FilaOrden = {
   estado: EstadoPago;
   id_externo: string | null;
   activada_en: Date | null;
+  tarifa_id: string | null;
 };
 
 const COLUMNAS = `id, referencia, empresa_id, empresa_codigo, proveedor, profesionales, periodo, monto_centavos, moneda, estado,
-                  id_externo, activada_en`;
+                  id_externo, activada_en, tarifa_id::text AS tarifa_id`;
 
 const aOrden = (f: FilaOrden): Orden => ({
   referencia: f.referencia,
@@ -69,13 +71,20 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     return proveedor;
   };
 
-  // Crea la orden con el precio que sale de las reglas actuales (src/config/planes.ts) y devuelve dónde pagar
+  // Crea la orden con el precio de la tarifa vigente y devuelve dónde pagar. La orden queda amarrada a esa tarifa
+  // (tarifa_id) y a su monto: un cambio de tarifa posterior nunca cambia lo que se cobra por una orden ya creada.
   const crearOrden = async (empresaId: string, entrada: { profesionales: number; periodo: Periodo }) => {
+    // Una sola lectura de la tarifa: el tope, el monto y tarifa_id salen de la misma
+    const tarifa = await tarifaVigente(pool);
+    if (entrada.profesionales > tarifa.maxProfesionales) {
+      // Un negocio que ya tiene más profesionales que el tope de una tarifa nueva puede seguir pagando por los suyos
+      const { cobrados: actuales } = await contarEquipoCobrable(pool, empresaId);
+      if (entrada.profesionales > actuales) {
+        throw errores.solicitudInvalida(`Un negocio puede tener hasta ${tarifa.maxProfesionales} profesionales`);
+      }
+    }
     const pasarela = requerirProveedor();
     if (!urlPagos) throw new ErrorApp(503, 'Los pagos no están configurados: falta URL_PAGOS en el servidor.');
-    if (entrada.profesionales > COBRO.maxProfesionales) {
-      throw errores.solicitudInvalida(`Un negocio puede tener hasta ${COBRO.maxProfesionales} profesionales`);
-    }
     const empresa = (
       await pool.query<{ codigo_acceso: string; estado_suscripcion: string; suspendida_en: Date | null }>(
         'SELECT codigo_acceso, estado_suscripcion, suspendida_en FROM empresas WHERE id = $1',
@@ -91,8 +100,8 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
         `Tienes ${cobrados} profesional(es) que atienden clientes: elige al menos ${cobrados}, o quita primero a quien ya no trabaje en el negocio.`,
       );
     }
-    const monto = precioPara(entrada.profesionales, entrada.periodo);
-    const montoCentavos = monto * 100;
+    const monto = precioPara(tarifa, entrada.profesionales, entrada.periodo);
+    const montoCentavos = aCentavos(monto);
     const referencia = `AGD-${Date.now().toString(36)}-${randomBytes(12).toString('hex')}`.toUpperCase();
     const { url } = await pasarela.crearPago({
       referencia,
@@ -101,9 +110,9 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
       urlRegreso: `${urlPagos}/${encodeURIComponent(referencia)}`,
     });
     await pool.query(
-      `INSERT INTO ordenes_pago (referencia, empresa_id, empresa_codigo, proveedor, profesionales, periodo, monto_centavos)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [referencia, empresaId, empresa.codigo_acceso, pasarela.nombre, entrada.profesionales, entrada.periodo, montoCentavos],
+      `INSERT INTO ordenes_pago (referencia, empresa_id, empresa_codigo, proveedor, profesionales, periodo, monto_centavos, tarifa_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint)`,
+      [referencia, empresaId, empresa.codigo_acceso, pasarela.nombre, entrada.profesionales, entrada.periodo, montoCentavos, tarifa.id],
     );
     return {
       referencia,
@@ -167,7 +176,9 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
 
       const activada = await activarPlanEmpresa(tx, f.empresa_id, f.periodo, 'pasarela', {
         profesionales: f.profesionales,
+        // Lo cobrado es el monto guardado en la orden (nunca se recalcula con la tarifa de hoy)
         precio: Number(f.monto_centavos) / 100,
+        tarifaId: f.tarifa_id,
       });
       if (!activada) throw errores.noEncontrado('Establecimiento no encontrado');
       const g = (

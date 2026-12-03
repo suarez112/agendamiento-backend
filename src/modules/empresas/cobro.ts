@@ -1,10 +1,11 @@
-import { COBRO, planParaPersonas, precioPuesto, type Periodo } from '../../config/planes.js';
+import { cargoProporcional, MAX_ADMINS_SIN_ATENDER, planParaPersonas, type Periodo, type Tarifa } from '../../config/planes.js';
 import { ZONA_PLATAFORMA } from '../../config/plataforma.js';
 import type { Consultable } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
+import { buscarTarifa, tarifaVigente } from '../tarifas/tarifas.js';
 
 // Cobro por profesional. Cobrados = integrantes activos que atienden clientes. Los administradores que no
-// atienden no se cobran (hasta COBRO.maxAdminsSinAtender por negocio). Ver src/config/planes.ts.
+// atienden no se cobran (hasta MAX_ADMINS_SIN_ATENDER por negocio). Ver src/config/planes.ts.
 
 export type ConteoEquipo = { cobrados: number; adminsSinAtender: number };
 
@@ -20,18 +21,36 @@ export const contarEquipoCobrable = async (db: Consultable, empresaId: string): 
   return { cobrados: f.cobrados, adminsSinAtender: f.admins_sin_atender };
 };
 
-export const MENSAJE_MAXIMO = `Un negocio puede tener hasta ${COBRO.maxProfesionales} profesionales que atienden clientes. Para agregar a alguien más, quita primero a quien ya no trabaje en el negocio.`;
-export const MENSAJE_MAXIMO_ADMINS = `Solo puedes tener hasta ${COBRO.maxAdminsSinAtender} administradores que no atienden clientes.`;
+// El máximo de profesionales sale de la tarifa vigente
+export const mensajeMaximo = (maximo: number) =>
+  `Un negocio puede tener hasta ${maximo} profesionales que atienden clientes. Para agregar a alguien más, quita primero a quien ya no trabaje en el negocio.`;
+export const MENSAJE_MAXIMO_ADMINS = `Solo puedes tener hasta ${MAX_ADMINS_SIN_ATENDER} administradores que no atienden clientes.`;
 export const MENSAJE_SOLO_ADMIN_SIN_ATENDER = 'Solo un administrador puede no atender clientes. Un empleado debe atender clientes.';
 
-// Verifica los topes con el conteo ANTES del cambio y lo que el cambio suma a cada número (+1 o -1)
-export const validarTopes = (antes: ConteoEquipo, cambio: { cobrados?: number; adminsSinAtender?: number }) => {
+// Verifica los topes con el conteo ANTES del cambio y lo que el cambio suma a cada número (+1 o -1).
+// El máximo de profesionales es el de la tarifa vigente (consulta la base: va con await).
+export const validarTopes = async (db: Consultable, antes: ConteoEquipo, cambio: { cobrados?: number; adminsSinAtender?: number }) => {
   const cobrados = cambio.cobrados ?? 0;
   const admins = cambio.adminsSinAtender ?? 0;
-  if (cobrados > 0 && antes.cobrados + cobrados > COBRO.maxProfesionales) throw errores.conflicto(MENSAJE_MAXIMO);
-  if (admins > 0 && antes.adminsSinAtender + admins > COBRO.maxAdminsSinAtender) {
+  if (cobrados > 0) {
+    const { maxProfesionales } = await tarifaVigente(db);
+    if (antes.cobrados + cobrados > maxProfesionales) throw errores.conflicto(mensajeMaximo(maxProfesionales));
+  }
+  if (admins > 0 && antes.adminsSinAtender + admins > MAX_ADMINS_SIN_ATENDER) {
     throw errores.conflicto(MENSAJE_MAXIMO_ADMINS);
   }
+};
+
+// Tarifa con la que el negocio pagó su periodo en curso: la de su última activación. Las activaciones anteriores al
+// historial de tarifas (o una tarifa que no se encuentre) usan la vigente.
+export const tarifaDelPeriodo = async (db: Consultable, empresaId: string): Promise<Tarifa> => {
+  const ultima = (
+    await db.query<{ tarifa_id: string | null }>(
+      `SELECT tarifa_id::text AS tarifa_id FROM activaciones_plan WHERE empresa_id = $1 ORDER BY creado_en DESC, id DESC LIMIT 1`,
+      [empresaId],
+    )
+  ).rows[0];
+  return (ultima?.tarifa_id ? await buscarTarifa(db, ultima.tarifa_id) : null) ?? (await tarifaVigente(db));
 };
 
 type FilaCobro = {
@@ -48,7 +67,9 @@ type FilaCobro = {
 // Debe correr dentro de la transacción que cambió al equipo, con la empresa bloqueada (FOR UPDATE):
 // 1) recalcula el nivel con los profesionales cobrados (en la prueba, también el número de empleados del registro);
 // 2) si el plan está pagado y vigente y los cobrados superan lo ya pagado, crea un cargo 'pendiente' por cada
-//    profesional de más, proporcional a los días que faltan del periodo (mínimo COBRO.cargoProporcionalMinimo).
+//    profesional de más, proporcional a los días que faltan del periodo (con el cargo mínimo de la tarifa).
+//    Tarifa: la de la última activación del negocio (con la que pagó el periodo en curso); si esa activación es
+//    anterior al historial de tarifas (sin tarifa_id), la vigente.
 //    Reemplazar a alguien sin pasar de lo ya pagado no cuesta. Quitar a alguien no devuelve nada.
 export const reajustarCobro = async (db: Consultable, empresaId: string, barberoId: string | null = null) => {
   const f = (
@@ -73,9 +94,9 @@ export const reajustarCobro = async (db: Consultable, empresaId: string, barbero
   // Sin plan pagado y vigente (prueba, vencido o activo antiguo sin fecha de fin) no hay periodo que prorratear
   if (!f.plan_suscripcion || !f.dias_periodo || f.dias_restantes === null || f.dias_restantes <= 0) return;
   if (cobrados <= f.pagados) return;
+  const tarifa = await tarifaDelPeriodo(db, empresaId);
   for (let k = f.pagados + 1; k <= cobrados; k++) {
-    const completo = precioPuesto(k, f.plan_suscripcion);
-    const proporcional = Math.max(COBRO.cargoProporcionalMinimo, Math.round((completo * f.dias_restantes) / f.dias_periodo));
+    const proporcional = cargoProporcional(tarifa, k, f.plan_suscripcion, f.dias_restantes, f.dias_periodo);
     await db.query(
       `INSERT INTO cargos (empresa_id, empresa_codigo, empresa_nombre, barbero_id, concepto, periodo, dias_restantes, dias_periodo, monto, fecha)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (now() AT TIME ZONE '${ZONA_PLATAFORMA}')::date)`,

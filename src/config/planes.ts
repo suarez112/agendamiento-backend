@@ -1,23 +1,45 @@
-// Cobro por profesional y niveles automáticos. PRECIOS DE EJEMPLO en pesos colombianos (COP):
-// cambia aquí los valores por los reales.
+// Cobro por profesional y niveles automáticos, en pesos colombianos (COP).
+// LOS PRECIOS NO ESTÁN AQUÍ: salen de la tarifa vigente (tabla tarifas, src/modules/tarifas/tarifas.ts), que el
+// superadmin cambia sin tocar código. Estas funciones solo calculan con la tarifa que reciben.
 // Se cobra por cada integrante activo que atiende clientes (incluida la cuenta de administración si activó
-// "Yo también atiendo clientes"). Los administradores que no atienden no se cobran (hasta 2 por negocio).
-// El precio anual sale solo: el mensual × 12 con DESCUENTO_ANUAL.
+// "Yo también atiendo clientes"). Los administradores que no atienden no se cobran (hasta MAX_ADMINS_SIN_ATENDER).
+// El precio anual sale solo: el mensual × 12 con el descuento anual de la tarifa.
 // El nivel (Emprendedor, Equipo, Pro) sale solo de cuántos profesionales se cobran; sus funciones están
 // en src/config/funciones.ts.
-export const DESCUENTO_ANUAL = 0.1;
 
-export const COBRO = {
-  // Mensual: el primer profesional y cada uno adicional
-  precioPrimerProfesional: 35000,
-  precioProfesionalAdicional: 25000,
-  // Máximo de profesionales cobrados por negocio
-  maxProfesionales: 10,
-  // Administradores que no atienden clientes (no se cobran) permitidos por negocio
-  maxAdminsSinAtender: 2,
-  // Cargo mínimo al agregar un profesional a mitad del periodo
-  cargoProporcionalMinimo: 10000,
-} as const;
+// Administradores que no atienden clientes (no se cobran) permitidos por negocio. No es un precio.
+export const MAX_ADMINS_SIN_ATENDER = 2;
+
+// Valores de una tarifa (una fila de la tabla tarifas). Precios y cargo mínimo en pesos enteros.
+export type Tarifa = {
+  id: string;
+  precioPrimerProfesional: number;
+  precioProfesionalAdicional: number;
+  // Fracción: 0.1 = 10 %
+  descuentoAnual: number;
+  cargoProporcionalMinimo: number;
+  maxProfesionales: number;
+  vigenteDesde: Date;
+};
+
+// ÚNICO punto de redondeo del cobro: divide dos enteros y redondea a pesos enteros (mitad hacia arriba), con
+// aritmética entera para que 0,1 o 0,15 de descuento no dejen errores de coma flotante.
+export const dividirRedondeando = (numerador: number, denominador: number) => {
+  if (!Number.isSafeInteger(numerador) || !Number.isSafeInteger(denominador) || numerador < 0 || denominador <= 0) {
+    throw new Error('dividirRedondeando: se esperaban enteros no negativos');
+  }
+  return Math.floor((2 * numerador + denominador) / (2 * denominador));
+};
+
+// Pesos enteros a centavos enteros (lo que exige la pasarela)
+export const aCentavos = (pesos: number) => {
+  if (!Number.isSafeInteger(pesos) || pesos < 0) throw new Error('aCentavos: el monto debe ser un número entero de pesos');
+  return pesos * 100;
+};
+
+// El descuento en diezmilésimas (0.1 → 1000): la tabla guarda hasta 4 decimales
+const DIEZMIL = 10000;
+const descuentoEnDiezmilesimas = (t: Tarifa) => Math.round(t.descuentoAnual * DIEZMIL);
 
 // Comisión de la pasarela de pagos por transacción: porcentaje + valor fijo, y IVA sobre esa comisión
 export const COMISION_PASARELA = { porcentaje: 0.0265, fijo: 700, iva: 0.19 } as const;
@@ -37,29 +59,34 @@ export type IdPlan = (typeof DEFINICION)[number]['id'];
 export type Plan = (typeof DEFINICION)[number];
 export type Periodo = 'mensual' | 'anual';
 
-export const precioAnualDe = (precioMensual: number) => Math.round(precioMensual * 12 * (1 - DESCUENTO_ANUAL));
+export const precioAnualDe = (t: Tarifa, precioMensual: number) =>
+  dividirRedondeando(precioMensual * 12 * (DIEZMIL - descuentoEnDiezmilesimas(t)), DIEZMIL);
 
 // Precio mensual del puesto k-ésimo (el 1.º es más caro que los adicionales)
-export const precioPuestoMensual = (k: number) =>
-  k <= 1 ? COBRO.precioPrimerProfesional : COBRO.precioProfesionalAdicional;
+export const precioPuestoMensual = (t: Tarifa, k: number) =>
+  k <= 1 ? t.precioPrimerProfesional : t.precioProfesionalAdicional;
 
 // Un negocio paga como mínimo un profesional
-export const precioMensualPara = (profesionales: number) => {
+export const precioMensualPara = (t: Tarifa, profesionales: number) => {
   let total = 0;
-  for (let k = 1; k <= Math.max(profesionales, 1); k++) total += precioPuestoMensual(k);
+  for (let k = 1; k <= Math.max(profesionales, 1); k++) total += precioPuestoMensual(t, k);
   return total;
 };
 
-export const precioPara = (profesionales: number, periodo: Periodo) => {
-  const mensual = precioMensualPara(profesionales);
-  return periodo === 'mensual' ? mensual : precioAnualDe(mensual);
+export const precioPara = (t: Tarifa, profesionales: number, periodo: Periodo) => {
+  const mensual = precioMensualPara(t, profesionales);
+  return periodo === 'mensual' ? mensual : precioAnualDe(t, mensual);
 };
 
 // Precio de un solo puesto (el k-ésimo) en el periodo
-export const precioPuesto = (k: number, periodo: Periodo) => {
-  const mensual = precioPuestoMensual(k);
-  return periodo === 'mensual' ? mensual : precioAnualDe(mensual);
+export const precioPuesto = (t: Tarifa, k: number, periodo: Periodo) => {
+  const mensual = precioPuestoMensual(t, k);
+  return periodo === 'mensual' ? mensual : precioAnualDe(t, mensual);
 };
+
+// Cargo por agregar el puesto k-ésimo a mitad del periodo: proporcional a los días que faltan, con el mínimo de la tarifa
+export const cargoProporcional = (t: Tarifa, k: number, periodo: Periodo, diasRestantes: number, diasPeriodo: number) =>
+  Math.max(t.cargoProporcionalMinimo, dividirRedondeando(precioPuesto(t, k, periodo) * diasRestantes, diasPeriodo));
 
 export const PLANES: readonly Plan[] = DEFINICION;
 
