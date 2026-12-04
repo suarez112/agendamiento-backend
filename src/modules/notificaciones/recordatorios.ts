@@ -11,6 +11,8 @@ const CADA_15_MINUTOS = 15 * 60_000;
 export const iniciarRecordatorios = (
   notificaciones: Pick<ServicioNotificaciones, 'enviarRecordatorios' | 'enviarAvisosPrueba' | 'borrarDispositivosVencidos'>,
   cadaMs = CADA_15_MINUTOS,
+  // Uso mensual por negocio: la tarea diaria de uso_mensual (solo corre una vez al día aunque esta vuelta sea cada 15 min)
+  usoMensual?: () => Promise<boolean>,
 ) => {
   let enCurso = false;
 
@@ -27,6 +29,12 @@ export const iniciarRecordatorios = (
       if (vencidos > 0) registro.info('dispositivos_push_vencidos', { borrados: vencidos });
     } catch (error) {
       registro.error('recordatorios_fallo', { mensaje: (error as Error).message });
+    }
+    // Aparte: un fallo del uso mensual no debe afectar los recordatorios, ni al revés
+    try {
+      if (usoMensual && (await usoMensual())) registro.info('uso_mensual_actualizado');
+    } catch (error) {
+      registro.error('uso_mensual_fallo', { mensaje: (error as Error).message });
     } finally {
       enCurso = false;
     }

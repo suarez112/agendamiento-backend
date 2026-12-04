@@ -4,6 +4,7 @@ import { cargarEntorno } from './config/entorno.js';
 import { crearPool } from './db/pool.js';
 import { crearServicioNotificaciones } from './modules/notificaciones/notificaciones.servicio.js';
 import { iniciarRecordatorios } from './modules/notificaciones/recordatorios.js';
+import { actualizarUsoMensual } from './modules/uso/uso.tarea.js';
 import { crearEnviadorCorreo } from './shared/correo.js';
 import { crearEnviadorPush } from './shared/push.js';
 import { registro } from './shared/registro.js';
@@ -44,6 +45,8 @@ const detenerRecordatorios = iniciarRecordatorios(
     correo: crearEnviadorCorreo(entorno),
     urlPagos: entorno.URL_PAGOS,
   }),
+  undefined,
+  () => actualizarUsoMensual(pool),
 );
 
 // Apagado ordenado: deja terminar las solicitudes en curso y cierra la base

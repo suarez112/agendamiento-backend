@@ -1,3 +1,4 @@
+import { registrarUltimoAcceso } from '../uso/ultimoAcceso.js';
 import type pg from 'pg';
 import { esCodigoReservado, MENSAJE_CODIGO_RESERVADO } from '../../config/codigosReservados.js';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
@@ -85,14 +86,17 @@ export const crearServicioCuentas = ({ pool, tokens, categorias, enlaceBase }: D
 
   // Un cliente que no ha aceptado las versiones vigentes de la política y los
   // términos debe aceptarlas en su próxima reserva (debeAceptarDocumentos: true)
-  const respuestaLogin = async (usuario: FilaUsuario) => ({
-    mensaje: 'Autenticación exitosa',
-    token: tokenDe(usuario),
-    usuario: respuestaUsuario(usuario),
-    ...(usuario.rol === 'cliente' && {
-      debeAceptarDocumentos: !(await tieneAutorizacionVigente(pool, usuario.id)),
-    }),
-  });
+  const respuestaLogin = async (usuario: FilaUsuario) => {
+    await registrarUltimoAcceso(pool, 'usuarios', usuario.id);
+    return {
+      mensaje: 'Autenticación exitosa',
+      token: tokenDe(usuario),
+      usuario: respuestaUsuario(usuario),
+      ...(usuario.rol === 'cliente' && {
+        debeAceptarDocumentos: !(await tieneAutorizacionVigente(pool, usuario.id)),
+      }),
+    };
+  };
 
   return {
     // Crea la empresa (en prueba), su horario y su administradora en una sola

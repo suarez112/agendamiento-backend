@@ -237,7 +237,7 @@ export const DIAS_POR_VENCER = 7;
 // Cada negocio con su estado calculado hoy (fecha en la zona de cada negocio). Sigue la misma regla que buscarSuscripcion
 // (empresas.repositorio.ts): suspendido; si no, prueba o activo mientras no pase la fecha de fin; si no, vencido.
 // Un negocio activo sin fecha de fin (anterior a los planes) no vence.
-const NEGOCIOS = `(
+export const NEGOCIOS = `(
   SELECT e.id, e.nombre, e.codigo_acceso, e.ciudad, e.departamento, e.plan_equipo, e.plan_suscripcion AS periodo,
          e.estado_suscripcion, e.suspendida_en, e.suspension_motivo, e.categoria, e.direccion,
          e.nombre_administradora, e.trial_ends_at, e.fecha_pago, e.dias_prueba_sumados, e.zona_horaria,

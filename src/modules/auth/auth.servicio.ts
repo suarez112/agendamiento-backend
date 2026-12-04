@@ -1,3 +1,4 @@
+import { registrarUltimoAcceso } from '../uso/ultimoAcceso.js';
 import type pg from 'pg';
 import { errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
@@ -48,6 +49,7 @@ export const crearServicioAuth = ({ pool, tokens }: Dependencias) => ({
       const suscripcion = await buscarSuscripcion(pool, barbero.empresa_id);
       if (!suscripcion?.habilitada) throw errores.pagoRequerido(NEGOCIO_INACTIVO);
     }
+    await registrarUltimoAcceso(pool, 'barberos', barbero.id);
     return {
       mensaje: 'Autenticación exitosa',
       token: tokens.firmar({ barberoId: barbero.id, empresaId: barbero.empresa_id, version: barbero.version_sesion }),

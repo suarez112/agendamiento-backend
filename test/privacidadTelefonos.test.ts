@@ -185,6 +185,9 @@ describe('barrido: el teléfono de los clientes no llega a un empleado sin permi
     `/api/v1/bloqueos/calendario?desde=${fechaEnDias(0)}&hasta=${fechaEnDias(7)}`,
     '/api/v1/reportes/mejores-clientes?periodo=mes',
     '/api/v1/admin/empresa',
+    // Uso mensual: solo del superadmin. Un empleado no puede verlo (401) y, aun así, nada trae el teléfono
+    '/api/v1/superadmin/uso',
+    '/api/v1/superadmin/uso/emp_a',
     RUTA,
   ];
 

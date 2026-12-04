@@ -54,6 +54,7 @@ import { crearServicioServicios } from './modules/servicios/servicios.servicio.j
 import { crearRutasSuperadmin } from './modules/superadmin/superadmin.rutas.js';
 import { crearServicioSuperadmin } from './modules/superadmin/superadmin.servicio.js';
 import { crearServicioTarifas } from './modules/tarifas/tarifas.js';
+import { crearServicioUso } from './modules/uso/uso.servicio.js';
 import { crearRutasUbicaciones } from './modules/ubicaciones/ubicaciones.js';
 import type { ProveedorPago } from './modules/pagos/proveedor.js';
 import { crearEnviadorCorreo, type EnviadorCorreo } from './shared/correo.js';
@@ -168,7 +169,7 @@ export const crearApp = ({
   // Panel del dueño de la plataforma: sesión propia, con verificación en dos pasos
   app.use(
     '/api/v1/superadmin',
-    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin, pagos: servicioPagos }), categorias, limitadores, crearServicioTarifas({ pool })),
+    crearRutasSuperadmin(crearServicioSuperadmin({ pool, tokens, secreto: entorno.TOTP_SECRET, intentos: intentosSuperadmin, pagos: servicioPagos }), categorias, limitadores, crearServicioTarifas({ pool }), crearServicioUso({ pool })),
   );
   // Celulares con sesión para recibir notificaciones push
   const titularDe = crearResolverTitular(auth, cuentas, tokens);
