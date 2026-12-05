@@ -104,13 +104,14 @@ export const crearRutasEquipo = (
     res.json(await equipo.borrar(sesionDe(res), id));
   });
 
-  // Profesional pendiente de pago: volver a pagar su cargo (devuelve urlPago) o cancelar la invitación
+  // Profesional pendiente de pago: volver a pagar su cargo (devuelve urlPago; exige suscripción vigente) o cancelar
+  // la invitación (funciona siempre, también con el plan vencido, para no dejar pendientes atascados)
   rutas.post('/:id/pago', ...permisos.admin, async (req, res) => {
     const { id } = parsear(esquemaIdMiembro, req.params);
     res.json(await equipo.reintentarPago(sesionDe(res).empresaId, id));
   });
 
-  rutas.delete('/:id/invitacion', ...permisos.admin, async (req, res) => {
+  rutas.delete('/:id/invitacion', ...permisos.adminAunVencida, async (req, res) => {
     const { id } = parsear(esquemaIdMiembro, req.params);
     res.json(await equipo.cancelarInvitacion(sesionDe(res).empresaId, id));
   });

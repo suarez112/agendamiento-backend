@@ -313,6 +313,20 @@ describe('profesional pendiente de pago (proveedor simulado)', () => {
     assert.equal((await agregar(ctx, token, usuario)).estado, 201);
   });
 
+  test('plan vencido: cancelar la invitación funciona siempre; reintentar el pago exige plan vigente (402)', async () => {
+    const { token, empresaId } = await negocioConPlan(ctx, superadmin);
+    const r = await agregar(ctx, token);
+    assert.equal(r.json.estado, 'pendiente_pago');
+    await ctx.pool.query(`UPDATE empresas SET suscripcion_fin = (now() AT TIME ZONE zona_horaria)::date WHERE id = $1`, [empresaId]);
+    const reintento = await pedir(ctx, `/api/v1/equipo/${r.json.id}/pago`, { method: 'POST', token });
+    assert.equal(reintento.estado, 402, reintento.texto);
+    const cancelar = await pedir(ctx, `/api/v1/equipo/${r.json.id}/invitacion`, { method: 'DELETE', token });
+    assert.equal(cancelar.estado, 200, cancelar.texto);
+    assert.deepEqual(cancelar.json, { mensaje: 'Invitación cancelada' });
+    assert.deepEqual(await barbero(ctx, r.json.id), { activo: false, orden_pago_id: null });
+    assert.ok((await orden(ctx, r.json.pago.referencia)).cancelada_en);
+  });
+
   test('condiciones cambiadas al aprobar (plan vencido): se activa igual porque ya pagó, sin tocar el plan', async () => {
     const { token, empresaId } = await negocioConPlan(ctx, superadmin);
     const r = await agregar(ctx, token);
