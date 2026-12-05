@@ -37,13 +37,15 @@ export const crearMiembro = async (
     atiendeClientes: boolean;
     especialidad: string | null;
     porcentajeGanancia: number;
+    // Orden del cargo que lo activa: con ella el profesional queda pendiente de pago (inactivo)
+    ordenPagoId?: string | null;
   },
 ) =>
   (
     await db.query<FilaMiembro>(
       `INSERT INTO barberos (id, empresa_id, nombre, usuario, password_hash, es_admin, atiende_clientes,
-         especialidad, porcentaje_ganancia)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         especialidad, porcentaje_ganancia, activo, orden_pago_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::bigint IS NULL, $10::bigint)
        RETURNING ${COLUMNAS}`,
       [
         m.id,
@@ -55,9 +57,75 @@ export const crearMiembro = async (
         m.atiendeClientes,
         m.especialidad,
         m.porcentajeGanancia,
+        m.ordenPagoId ?? null,
       ],
     )
   ).rows[0];
+
+// ---- Profesionales pendientes de pago (inactivos, con la orden de su cargo abierta) ----
+
+export type FilaPendiente = FilaMiembro & { referencia: string; monto_centavos: string; moneda: string; estado_pago: string };
+
+const COLUMNAS_B = COLUMNAS.split(', ').map((c) => `b.${c}`).join(', ');
+
+export const listarPendientes = async (db: Consultable, empresaId: string) =>
+  (
+    await db.query<FilaPendiente>(
+      `SELECT ${COLUMNAS_B}, o.referencia, o.monto_centavos::text, o.moneda, o.estado AS estado_pago
+       FROM barberos b JOIN ordenes_pago o ON o.id = b.orden_pago_id
+       WHERE b.empresa_id = $1 AND NOT b.activo
+       ORDER BY b.nombre`,
+      [empresaId],
+    )
+  ).rows;
+
+export type FilaOrdenCargo = {
+  id: string;
+  referencia: string;
+  monto_centavos: string;
+  estado: string;
+  profesionales: number;
+  periodo: 'mensual' | 'anual';
+  dias_restantes: number;
+  dias_periodo: number;
+  tarifa_id: string;
+};
+
+// Bloquea las órdenes de cargo del profesional ANTES que la empresa: es el mismo orden en que la confirmación del
+// pago las bloquea (orden → empresa → profesional), así reintentar o cancelar a la vez que llega el pago no se traba.
+export const bloquearOrdenesDeCargo = async (db: Consultable, barberoId: string, empresaId: string) =>
+  (
+    await db.query<FilaOrdenCargo>(
+      `SELECT id::text, referencia, monto_centavos::text, estado, profesionales, periodo, dias_restantes, dias_periodo,
+              tarifa_id::text AS tarifa_id
+       FROM ordenes_pago WHERE barbero_id = $1 AND empresa_id = $2 AND tipo = 'cargo_profesional'
+       ORDER BY id FOR UPDATE`,
+      [barberoId, empresaId],
+    )
+  ).rows;
+
+export const bloquearProfesional = async (db: Consultable, id: string, empresaId: string) =>
+  (
+    await db.query<FilaMiembro & { activo: boolean; orden_pago_id: string | null }>(
+      `SELECT ${COLUMNAS}, activo, orden_pago_id::text AS orden_pago_id FROM barberos WHERE id = $1 AND empresa_id = $2 FOR UPDATE`,
+      [id, empresaId],
+    )
+  ).rows[0];
+
+export const cambiarOrdenDePendiente = async (db: Consultable, id: string, ordenPagoId: string | null) =>
+  db.query('UPDATE barberos SET orden_pago_id = $2::bigint WHERE id = $1 AND NOT activo', [id, ordenPagoId]);
+
+// La administradora canceló la invitación: sus órdenes abiertas quedan marcadas (si la pasarela las aprueba
+// después, no se activa nada y quedan "requiere revisión")
+export const cancelarOrdenesDeCargo = async (db: Consultable, barberoId: string, empresaId: string) =>
+  db.query(
+    `UPDATE ordenes_pago SET cancelada_en = now(), actualizada_en = now()
+     WHERE barbero_id = $1 AND empresa_id = $2 AND tipo = 'cargo_profesional' AND estado <> 'aprobada' AND cancelada_en IS NULL`,
+    [barberoId, empresaId],
+  );
+
+export const codigoDeEmpresa = async (db: Consultable, empresaId: string) =>
+  (await db.query<{ codigo_acceso: string }>('SELECT codigo_acceso FROM empresas WHERE id = $1', [empresaId])).rows[0]?.codigo_acceso;
 
 export type CambiosMiembro = {
   nombre?: string;

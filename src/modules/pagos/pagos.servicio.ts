@@ -5,7 +5,8 @@ import { enTransaccion } from '../../db/pool.js';
 import { ErrorApp, errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
 import { activarPlanEmpresa } from '../empresas/activacion.js';
-import { contarEquipoCobrable } from '../empresas/cobro.js';
+import { contarEquipoCobrable, type CargoAlAgregar } from '../empresas/cobro.js';
+import type { Consultable } from '../../db/pool.js';
 import { registrarActividad } from '../superadmin/superadmin.repositorio.js';
 import { tarifaVigente } from '../tarifas/tarifas.js';
 import type { EstadoPago, ProveedorPago, ResultadoPago } from './proveedor.js';
@@ -19,7 +20,13 @@ export type Orden = {
   moneda: string;
   estado: EstadoPago;
   activada: boolean;
+  // plan: activa o renueva el plan | cargo_profesional: activa a un profesional pendiente de pago
+  tipo: TipoOrden;
+  // Pago aprobado que no se pudo aplicar (por ejemplo, invitación cancelada): soporte debe revisarlo. null = no
+  requiereRevision: string | null;
 };
+
+export type TipoOrden = 'plan' | 'cargo_profesional';
 
 type FilaOrden = {
   id: string;
@@ -35,10 +42,17 @@ type FilaOrden = {
   id_externo: string | null;
   activada_en: Date | null;
   tarifa_id: string | null;
+  tipo: TipoOrden;
+  barbero_id: string | null;
+  dias_restantes: number | null;
+  dias_periodo: number | null;
+  requiere_revision: string | null;
+  cancelada_en: Date | null;
 };
 
 const COLUMNAS = `id, referencia, empresa_id, empresa_codigo, proveedor, profesionales, periodo, monto_centavos, moneda, estado,
-                  id_externo, activada_en, tarifa_id::text AS tarifa_id`;
+                  id_externo, activada_en, tarifa_id::text AS tarifa_id, tipo, barbero_id, dias_restantes, dias_periodo,
+                  requiere_revision, cancelada_en`;
 
 const aOrden = (f: FilaOrden): Orden => ({
   referencia: f.referencia,
@@ -49,6 +63,8 @@ const aOrden = (f: FilaOrden): Orden => ({
   moneda: f.moneda,
   estado: f.estado,
   activada: f.activada_en !== null,
+  tipo: f.tipo,
+  requiereRevision: f.requiere_revision,
 });
 
 export const MENSAJE_SIN_PAGOS = 'Los pagos en línea no están disponibles por ahora. Comunícate con soporte para activar tu plan.';
@@ -102,7 +118,7 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     }
     const monto = precioPara(tarifa, entrada.profesionales, entrada.periodo);
     const montoCentavos = aCentavos(monto);
-    const referencia = `AGD-${Date.now().toString(36)}-${randomBytes(12).toString('hex')}`.toUpperCase();
+    const referencia = nuevaReferencia();
     const { url } = await pasarela.crearPago({
       referencia,
       montoCentavos,
@@ -124,6 +140,55 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
       estado: 'pendiente' as const,
       urlPago: url,
     };
+  };
+
+  const nuevaReferencia = () => `AGD-${Date.now().toString(36)}-${randomBytes(12).toString('hex')}`.toUpperCase();
+
+  // Dónde pagar una orden (la de la pasarela activa). Sirve para crearla y para volver a pagar la misma orden.
+  const urlDePago = async (referencia: string, montoCentavos: number) => {
+    const pasarela = requerirProveedor();
+    if (!urlPagos) throw new ErrorApp(503, 'Los pagos no están configurados: falta URL_PAGOS en el servidor.');
+    const { url } = await pasarela.crearPago({
+      referencia,
+      montoCentavos,
+      moneda: 'COP',
+      urlRegreso: `${urlPagos}/${encodeURIComponent(referencia)}`,
+    });
+    return { url, proveedor: pasarela.nombre };
+  };
+
+  // Orden del cargo de un profesional pendiente de pago. Corre dentro de la transacción que crea (o reintenta) al
+  // profesional, con la empresa bloqueada: si algo falla, no queda ni el profesional ni la orden. El monto y la
+  // tarifa salen del cálculo único del cargo (cargoAlAgregar) y quedan guardados: nunca se recalculan.
+  const crearOrdenCargo = async (
+    tx: Consultable,
+    e: { empresaId: string; empresaCodigo: string; barberoId: string; cargo: CargoAlAgregar },
+  ) => {
+    const referencia = nuevaReferencia();
+    const montoCentavos = aCentavos(e.cargo.monto);
+    const { url, proveedor: nombre } = await urlDePago(referencia, montoCentavos);
+    const id = (
+      await tx.query<{ id: string }>(
+        `INSERT INTO ordenes_pago (referencia, empresa_id, empresa_codigo, proveedor, profesionales, periodo, monto_centavos, tarifa_id,
+                                   tipo, barbero_id, dias_restantes, dias_periodo)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint, 'cargo_profesional', $9, $10, $11)
+         RETURNING id::text`,
+        [
+          referencia,
+          e.empresaId,
+          e.empresaCodigo,
+          nombre,
+          e.cargo.k,
+          e.cargo.periodo,
+          montoCentavos,
+          e.cargo.tarifaId,
+          e.barberoId,
+          e.cargo.diasRestantes,
+          e.cargo.diasPeriodo,
+        ],
+      )
+    ).rows[0].id;
+    return { id, referencia, monto: montoCentavos / 100, moneda: 'COP' as const, estado: 'pendiente' as EstadoPago, urlPago: url };
   };
 
   const buscarOrden = async (empresaId: string, referencia: string) => {
@@ -335,7 +400,7 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     return true;
   };
 
-  return { crearOrden, confirmar, consultar, procesarEvento, estadoPublico, configuracion, resincronizar };
+  return { crearOrden, crearOrdenCargo, urlDePago, confirmar, consultar, procesarEvento, estadoPublico, configuracion, resincronizar };
 };
 
 export type ServicioPagos = ReturnType<typeof crearServicioPagos>;

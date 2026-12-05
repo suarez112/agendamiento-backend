@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
-import { errores } from '../../shared/errores.js';
+import { ErrorApp, errores } from '../../shared/errores.js';
 import type { Sesion } from '../auth/auth.servicio.js';
 import { cifrarContrasena } from '../auth/contrasenas.js';
 import {
+  cargoAlAgregar,
   contarEquipoCobrable,
   MENSAJE_SOLO_ADMIN_SIN_ATENDER,
   reajustarCobro,
@@ -14,6 +15,7 @@ import type { ServicioTokens } from '../auth/tokens.js';
 import { type AlmacenFotos, urlFoto } from '../empresas/fotos.js';
 import * as repositorio from './equipo.repositorio.js';
 import type { FilaMiembro } from './equipo.repositorio.js';
+import { MENSAJE_SIN_PAGOS, type ServicioPagos } from '../pagos/pagos.servicio.js';
 
 const NO_ENCONTRADO = 'Profesional no encontrado';
 
@@ -27,8 +29,15 @@ export type DatosMiembro = {
   porcentajeGanancia: number;
 };
 
-// Misma forma que los barberos de /empresas/actual (sin "clave" ni "equipo")
-const armarMiembro = (m: FilaMiembro, urlBase: string) => ({
+type PagoPendiente = { referencia: string; monto: number; moneda: string; estado: string; urlPago?: string };
+
+// activo: ya trabaja en el negocio | pendiente_pago: espera que se apruebe el pago de su cargo (no inicia sesión,
+// no atiende y no aparece a los clientes)
+export type EstadoMiembro = 'activo' | 'pendiente_pago';
+
+// Misma forma que los barberos de /empresas/actual (sin "clave" ni "equipo"), más su estado y, si está pendiente de
+// pago, la orden que lo activa
+const armarMiembro = (m: FilaMiembro, urlBase: string, pago: PagoPendiente | null = null) => ({
   id: m.id,
   nombre: m.nombre,
   usuario: m.usuario,
@@ -40,6 +49,8 @@ const armarMiembro = (m: FilaMiembro, urlBase: string) => ({
   especialidad: m.especialidad,
   porcentajeGanancia: Number(m.porcentaje_ganancia),
   foto: urlFoto(urlBase, m.foto_url),
+  estado: (pago ? 'pendiente_pago' : 'activo') as EstadoMiembro,
+  pago,
 });
 
 const PERFIL_DE_CUENTA =
@@ -66,34 +77,121 @@ const traducirUsuarioRepetido = (error: unknown): never => {
   throw error;
 };
 
-export const crearServicioEquipo = ({ pool, fotos, tokens }: { pool: pg.Pool; fotos: AlmacenFotos; tokens: ServicioTokens }) => ({
+const SIN_PAGO_PENDIENTE = 'Este profesional no tiene un pago pendiente';
+
+type PagosEquipo = Pick<ServicioPagos, 'crearOrdenCargo' | 'urlDePago'>;
+
+export const crearServicioEquipo = ({
+  pool,
+  fotos,
+  tokens,
+  pagos,
+}: {
+  pool: pg.Pool;
+  fotos: AlmacenFotos;
+  tokens: ServicioTokens;
+  // Pasarela para cobrar el cargo de un profesional nuevo; sin ella, agregar uno que genera cargo responde 503
+  pagos?: PagosEquipo;
+}) => ({
+  // Equipo activo y, después, los pendientes de pago (con su orden)
   async listar(empresaId: string, urlBase: string) {
-    return (await repositorio.listarEquipo(pool, empresaId)).map((m) => armarMiembro(m, urlBase));
+    const [activos, pendientes] = await Promise.all([
+      repositorio.listarEquipo(pool, empresaId),
+      repositorio.listarPendientes(pool, empresaId),
+    ]);
+    return [
+      ...activos.map((m) => armarMiembro(m, urlBase)),
+      ...pendientes.map((m) =>
+        armarMiembro(m, urlBase, { referencia: m.referencia, monto: Number(m.monto_centavos) / 100, moneda: m.moneda, estado: m.estado_pago }),
+      ),
+    ];
   },
 
-  // Se cobra por cada profesional que atiende clientes (máximo 10); los administradores que no atienden no
-  // se cobran (máximo 2). Si el plan ya está pagado, agregar uno genera un cargo proporcional pendiente.
+  // Se cobra por cada profesional que atiende clientes; los administradores que no atienden no se cobran (máximo 2).
+  // Si agregarlo genera un cargo proporcional (plan pagado y vigente, sin puesto pagado libre), el profesional queda
+  // PENDIENTE DE PAGO (inactivo) y se crea la orden de la pasarela por ese cargo: se activa solo cuando la pasarela
+  // aprueba el pago. Sin cargo (prueba, vencido o puesto ya pagado) queda activo de inmediato, como siempre.
   async crear(empresaId: string, { clave, ...datos }: DatosMiembro, urlBase: string) {
     if (!datos.esAdmin && !datos.atiendeClientes) throw errores.solicitudInvalida(MENSAJE_SOLO_ADMIN_SIN_ATENDER);
     const passwordHash = await cifrarContrasena(clave);
-    const miembro = await enTransaccion(pool, async (tx) => {
+    const { miembro, pago } = await enTransaccion(pool, async (tx) => {
       if (!(await repositorio.bloquearLimiteEquipo(tx, empresaId))) throw errores.noEncontrado('Establecimiento no encontrado');
       await validarTopes(
         tx,
         await contarEquipoCobrable(tx, empresaId),
         datos.atiendeClientes ? { cobrados: 1 } : { adminsSinAtender: 1 },
       );
-      const creado = await repositorio.crearMiembro(tx, {
-        ...datos,
-        id: randomUUID(),
-        empresaId,
-        especialidad: datos.especialidad ?? null,
-        passwordHash,
-      });
-      await reajustarCobro(tx, empresaId, creado.id);
-      return creado;
+      const id = randomUUID();
+      const nuevo = { ...datos, id, empresaId, especialidad: datos.especialidad ?? null, passwordHash };
+      const cargo = datos.atiendeClientes ? await cargoAlAgregar(tx, empresaId) : null;
+      if (!cargo) {
+        const creado = await repositorio.crearMiembro(tx, nuevo);
+        await reajustarCobro(tx, empresaId, creado.id);
+        return { miembro: creado, pago: null };
+      }
+      if (!pagos) throw new ErrorApp(503, MENSAJE_SIN_PAGOS);
+      const empresaCodigo = (await repositorio.codigoDeEmpresa(tx, empresaId)) ?? '';
+      // Primero la orden (el profesional la referencia); si algo falla después, la transacción deshace las dos
+      const orden = await pagos.crearOrdenCargo(tx, { empresaId, empresaCodigo, barberoId: id, cargo });
+      const creado = await repositorio.crearMiembro(tx, { ...nuevo, ordenPagoId: orden.id });
+      const { id: _id, ...pago } = orden;
+      return { miembro: creado, pago };
     }).catch(traducirUsuarioRepetido);
-    return armarMiembro(miembro, urlBase);
+    return armarMiembro(miembro, urlBase, pago);
+  },
+
+  // Volver a pagar el cargo de un profesional pendiente. Si su orden sigue pendiente, devuelve la misma (misma
+  // referencia y monto, así no se paga dos veces); si fue rechazada o anulada, crea otra con el MISMO monto y tarifa
+  // (los guardados en la orden: nunca se recalculan).
+  async reintentarPago(empresaId: string, id: string) {
+    if (!pagos) throw new ErrorApp(503, MENSAJE_SIN_PAGOS);
+    const pago = await enTransaccion(pool, async (tx) => {
+      const ordenes = await repositorio.bloquearOrdenesDeCargo(tx, id, empresaId);
+      await repositorio.bloquearLimiteEquipo(tx, empresaId);
+      const b = await repositorio.bloquearProfesional(tx, id, empresaId);
+      if (!b || b.activo || !b.orden_pago_id) throw errores.noEncontrado(SIN_PAGO_PENDIENTE);
+      const actual = ordenes.find((o) => o.id === b.orden_pago_id);
+      if (!actual || actual.estado === 'aprobada') throw errores.conflicto('Este pago ya fue aprobado. Actualiza la lista del equipo.');
+      if (actual.estado === 'pendiente') {
+        const { url } = await pagos.urlDePago(actual.referencia, Number(actual.monto_centavos));
+        return { referencia: actual.referencia, monto: Number(actual.monto_centavos) / 100, moneda: 'COP', estado: actual.estado, urlPago: url };
+      }
+      const empresaCodigo = (await repositorio.codigoDeEmpresa(tx, empresaId)) ?? '';
+      const orden = await pagos.crearOrdenCargo(tx, {
+        empresaId,
+        empresaCodigo,
+        barberoId: id,
+        cargo: {
+          k: actual.profesionales,
+          monto: Number(actual.monto_centavos) / 100,
+          periodo: actual.periodo,
+          diasRestantes: actual.dias_restantes,
+          diasPeriodo: actual.dias_periodo,
+          tarifaId: actual.tarifa_id,
+        },
+      });
+      await repositorio.cambiarOrdenDePendiente(tx, id, orden.id);
+      const { id: _id, ...nuevo } = orden;
+      return nuevo;
+    });
+    return { mensaje: 'Paga el cargo para activar al profesional', pago };
+  },
+
+  // "Cancelar invitación": el profesional pendiente deja de estarlo (libera su usuario y su lugar) y sus órdenes
+  // abiertas quedan canceladas. Si la pasarela aprueba una de ellas después, no se activa nada: requiere revisión.
+  async cancelarInvitacion(empresaId: string, id: string) {
+    await enTransaccion(pool, async (tx) => {
+      await repositorio.bloquearOrdenesDeCargo(tx, id, empresaId);
+      await repositorio.bloquearLimiteEquipo(tx, empresaId);
+      const b = await repositorio.bloquearProfesional(tx, id, empresaId);
+      if (b?.activo) {
+        throw errores.conflicto('El pago de este profesional ya se aprobó y está activo. Para quitarlo, elimínalo del equipo.');
+      }
+      if (!b || !b.orden_pago_id) throw errores.noEncontrado('Este profesional no tiene una invitación pendiente');
+      await repositorio.cambiarOrdenDePendiente(tx, id, null);
+      await repositorio.cancelarOrdenesDeCargo(tx, id, empresaId);
+    });
+    return { mensaje: 'Invitación cancelada' };
   },
 
   async actualizar(sesion: Sesion, id: string, { clave, ...cambios }: Partial<DatosMiembro>, urlBase: string) {

@@ -7,18 +7,21 @@ import { buscarTarifa, tarifaVigente } from '../tarifas/tarifas.js';
 // Cobro por profesional. Cobrados = integrantes activos que atienden clientes. Los administradores que no
 // atienden no se cobran (hasta MAX_ADMINS_SIN_ATENDER por negocio). Ver src/config/planes.ts.
 
-export type ConteoEquipo = { cobrados: number; adminsSinAtender: number };
+// pendientes = profesionales pendientes de pago (inactivos, con su orden de pago abierta). No se cobran ni cuentan
+// para el nivel hasta que se aprueba su pago, pero sí ocupan un lugar en el máximo de profesionales (validarTopes).
+export type ConteoEquipo = { cobrados: number; adminsSinAtender: number; pendientes?: number };
 
 export const contarEquipoCobrable = async (db: Consultable, empresaId: string): Promise<ConteoEquipo> => {
   const f = (
-    await db.query<{ cobrados: number; admins_sin_atender: number }>(
-      `SELECT count(*) FILTER (WHERE atiende_clientes)::int AS cobrados,
-              count(*) FILTER (WHERE NOT atiende_clientes AND es_admin)::int AS admins_sin_atender
-       FROM barberos WHERE empresa_id = $1 AND activo`,
+    await db.query<{ cobrados: number; admins_sin_atender: number; pendientes: number }>(
+      `SELECT count(*) FILTER (WHERE activo AND atiende_clientes)::int AS cobrados,
+              count(*) FILTER (WHERE activo AND NOT atiende_clientes AND es_admin)::int AS admins_sin_atender,
+              count(*) FILTER (WHERE NOT activo)::int AS pendientes
+       FROM barberos WHERE empresa_id = $1 AND (activo OR orden_pago_id IS NOT NULL)`,
       [empresaId],
     )
   ).rows[0];
-  return { cobrados: f.cobrados, adminsSinAtender: f.admins_sin_atender };
+  return { cobrados: f.cobrados, adminsSinAtender: f.admins_sin_atender, pendientes: f.pendientes };
 };
 
 // El máximo de profesionales sale de la tarifa vigente
@@ -28,13 +31,14 @@ export const MENSAJE_MAXIMO_ADMINS = `Solo puedes tener hasta ${MAX_ADMINS_SIN_A
 export const MENSAJE_SOLO_ADMIN_SIN_ATENDER = 'Solo un administrador puede no atender clientes. Un empleado debe atender clientes.';
 
 // Verifica los topes con el conteo ANTES del cambio y lo que el cambio suma a cada número (+1 o -1).
-// El máximo de profesionales es el de la tarifa vigente (consulta la base: va con await).
+// El máximo de profesionales es el de la tarifa vigente (consulta la base: va con await). Los pendientes de pago
+// ocupan su lugar: así dos invitaciones abiertas no pueden pasar juntas del máximo al aprobarse.
 export const validarTopes = async (db: Consultable, antes: ConteoEquipo, cambio: { cobrados?: number; adminsSinAtender?: number }) => {
   const cobrados = cambio.cobrados ?? 0;
   const admins = cambio.adminsSinAtender ?? 0;
   if (cobrados > 0) {
     const { maxProfesionales } = await tarifaVigente(db);
-    if (antes.cobrados + cobrados > maxProfesionales) throw errores.conflicto(mensajeMaximo(maxProfesionales));
+    if (antes.cobrados + (antes.pendientes ?? 0) + cobrados > maxProfesionales) throw errores.conflicto(mensajeMaximo(maxProfesionales));
   }
   if (admins > 0 && antes.adminsSinAtender + admins > MAX_ADMINS_SIN_ATENDER) {
     throw errores.conflicto(MENSAJE_MAXIMO_ADMINS);
@@ -106,13 +110,42 @@ const calcularCargos = async (db: Consultable, empresaId: string, f: FilaCobro, 
   return { periodo, tarifa, cargos };
 };
 
-// Vista previa: lo que se cobraría HOY si se agrega un profesional que atiende clientes (mismo cálculo que el cobro real).
-// null si la empresa no existe.
+// Lo que se cobraría HOY si se agrega un profesional que atiende clientes. Es la vista previa de /funciones y
+// también el cobro real de POST /equipo (cargoAlAgregar): un solo cálculo. Los pendientes de pago ocupan su puesto
+// (k = cobrados + pendientes + 1), así cada invitación abierta paga el suyo. cargos trae solo el puesto nuevo
+// (vacío si no se cobra nada: prueba, vencido o puesto ya pagado). null si la empresa no existe.
 export const simularAgregarProfesional = async (db: Consultable, empresaId: string) => {
   const f = await leerCobro(db, empresaId);
   if (!f) return null;
-  const { cobrados } = await contarEquipoCobrable(db, empresaId);
-  return { cobrados, planSuscripcion: f.plan_suscripcion, ...(await calcularCargos(db, empresaId, f, cobrados + 1)) };
+  const { cobrados, pendientes = 0 } = await contarEquipoCobrable(db, empresaId);
+  const k = cobrados + pendientes + 1;
+  const calculo = await calcularCargos(db, empresaId, f, k);
+  return { cobrados, planSuscripcion: f.plan_suscripcion, ...calculo, cargos: calculo.cargos.filter((c) => c.k === k) };
+};
+
+export type CargoAlAgregar = {
+  k: number;
+  monto: number;
+  periodo: Periodo;
+  diasRestantes: number;
+  diasPeriodo: number;
+  tarifaId: string;
+};
+
+// Cargo que se cobra por adelantado al agregar un profesional que atiende clientes; null = no se cobra nada.
+// Debe correr con la empresa bloqueada (misma transacción que crea al profesional).
+export const cargoAlAgregar = async (db: Consultable, empresaId: string): Promise<CargoAlAgregar | null> => {
+  const s = await simularAgregarProfesional(db, empresaId);
+  const cargo = s?.cargos[0];
+  if (!s || !cargo || !s.periodo || !s.tarifa || cargo.monto <= 0) return null;
+  return {
+    k: cargo.k,
+    monto: cargo.monto,
+    periodo: s.periodo.plan,
+    diasRestantes: s.periodo.diasRestantes,
+    diasPeriodo: s.periodo.diasPeriodo,
+    tarifaId: s.tarifa.id,
+  };
 };
 
 // Debe correr dentro de la transacción que cambió al equipo, con la empresa bloqueada (FOR UPDATE):
@@ -164,3 +197,4 @@ export const marcarCargosPagados = async (
       [empresaId, pagadoPor, cargoId ?? null],
     )
   ).rows;
+

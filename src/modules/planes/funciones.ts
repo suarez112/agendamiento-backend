@@ -45,9 +45,10 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
     // Nivel, funciones y precio actual del negocio (según los profesionales que atienden clientes hoy)
     async deEmpresa(empresaId: string) {
       const { plan, enPrueba } = await planDeEmpresa(pool, empresaId);
-      const { cobrados, adminsSinAtender } = await contarEquipoCobrable(pool, empresaId);
+      const { cobrados, adminsSinAtender, pendientes = 0 } = await contarEquipoCobrable(pool, empresaId);
       const tarifa = await tarifaVigente(pool);
-      const lleno = cobrados >= tarifa.maxProfesionales;
+      // Los pendientes de pago ocupan su lugar en el máximo (igual que validarTopes)
+      const lleno = cobrados + pendientes >= tarifa.maxProfesionales;
       const hasta = profesionalesHastaNivel(plan, tarifa.maxProfesionales);
       const proximo = lleno ? null : await simularAgregarProfesional(pool, empresaId);
       // Sin plan pagado se muestra el precio mensual (lo que la app ofrece por defecto)
@@ -72,7 +73,7 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
           siguienteProfesionalAnual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'anual'),
         },
         // Qué pasa si se agrega un profesional que atiende clientes: el cargo de hoy sale de la MISMA función que crea
-        // el cargo real (simularAgregarProfesional / reajustarCobro). null si ya está en el máximo de la tarifa.
+        // el cargo real (simularAgregarProfesional / cargoAlAgregar). null si ya está en el máximo de la tarifa.
         proximoProfesional:
           proximo && periodoProximo
             ? {

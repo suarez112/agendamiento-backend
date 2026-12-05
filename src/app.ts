@@ -190,7 +190,7 @@ export const crearApp = ({
   app.use('/api/v1/citas', crearRutasCitas(servicioCitas, guardias, suscripcion, limitadores, cuentas));
   // Gestión del negocio: personal (barberos) o la cuenta del administrador de la empresa
   app.use('/api/v1/clientes', crearRutasClientes(crearServicioClientes({ pool }), permisos));
-  app.use('/api/v1/equipo', crearRutasEquipo(crearServicioEquipo({ pool, fotos: fotos.barberos, tokens }), permisos, urlBase, funciones));
+  app.use('/api/v1/equipo', crearRutasEquipo(crearServicioEquipo({ pool, fotos: fotos.barberos, tokens, pagos: proveedorPago ? servicioPagos : undefined }), permisos, urlBase, funciones));
   app.use('/api/v1/servicios', crearRutasServicios(crearServicioServicios({ pool }), permisos));
   app.use(
     '/api/v1/productos',

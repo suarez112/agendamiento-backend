@@ -104,6 +104,17 @@ export const crearRutasEquipo = (
     res.json(await equipo.borrar(sesionDe(res), id));
   });
 
+  // Profesional pendiente de pago: volver a pagar su cargo (devuelve urlPago) o cancelar la invitación
+  rutas.post('/:id/pago', ...permisos.admin, async (req, res) => {
+    const { id } = parsear(esquemaIdMiembro, req.params);
+    res.json(await equipo.reintentarPago(sesionDe(res).empresaId, id));
+  });
+
+  rutas.delete('/:id/invitacion', ...permisos.admin, async (req, res) => {
+    const { id } = parsear(esquemaIdMiembro, req.params);
+    res.json(await equipo.cancelarInvitacion(sesionDe(res).empresaId, id));
+  });
+
   // Foto del profesional (multipart/form-data, campo "foto"). Las guardias van
   // antes de leer el archivo: sin permiso no se recibe nada.
   rutas.put('/:id/foto', ...permisos.admin, recibirFoto, async (req, res) => {

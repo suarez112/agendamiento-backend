@@ -44,7 +44,7 @@ const BORRAR_NOMBRE_EN_CITAS = `UPDATE citas ci SET cliente_nombre = NULL FROM c
 // cuando la transacción termine.
 const ANONIMIZAR_EQUIPO = `UPDATE barberos
    SET nombre = '${PROFESIONAL_ANONIMO}', especialidad = NULL, foto_url = NULL, activo = false, atiende_clientes = false,
-       usuario = NULL, password_hash = NULL, version_sesion = version_sesion + 1`;
+       usuario = NULL, password_hash = NULL, version_sesion = version_sesion + 1, orden_pago_id = NULL`;
 
 const anonimizarEquipo = async (tx: pg.PoolClient, donde: 'empresa_id' | 'usuario_id', valor: string) => {
   const { rows } = await tx.query<{ foto_url: string }>(
