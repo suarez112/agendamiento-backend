@@ -284,8 +284,10 @@ export const esperarHasta = async <T>(consulta: () => Promise<T | undefined | nu
 // Profesional pendiente de pago (POST /equipo con cargo): lo paga en la página del proveedor simulado y confirma,
 // como haría la app al volver del pago. Si la respuesta no es de un pendiente, no hace nada. Devuelve la orden.
 export const pagarCargoPendiente = async (ctx: Contexto, token: string, respuesta: Respuesta) => {
-  if (respuesta.json?.estado !== 'pendiente_pago') return null;
-  const { urlPago, referencia } = respuesta.json.pago;
+  // POST/PATCH /equipo traen el profesional; PUT /equipo/yo-atiendo lo trae en "perfil"
+  const pendiente = respuesta.json?.perfil ?? respuesta.json;
+  if (pendiente?.estado !== 'pendiente_pago' && pendiente?.estado !== 'atencion_pendiente_pago') return null;
+  const { urlPago, referencia } = pendiente.pago;
   const aprobar = await fetch(`${ctx.url}${new URL(urlPago).pathname}/aprobar`, { redirect: 'manual' });
   if (aprobar.status !== 302) throw new Error(`El pago simulado de ${referencia} respondió ${aprobar.status}`);
   const c = await pedir(ctx, `/api/v1/pagos/ordenes/${referencia}/confirmar`, { method: 'POST', token });

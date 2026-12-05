@@ -306,9 +306,14 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     await pagarPlan(negocio, 'mensual', 15, 1);
     const activar = await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } });
     assert.equal(activar.estado, 200, activar.texto);
+    // Ocupa un puesto más: la atención queda pendiente de pago y no se cobra hasta que la pasarela lo aprueba
+    assert.equal(activar.json.perfil.estado, 'atencion_pendiente_pago');
+    assert.equal((await funciones(negocio)).profesionales.cobrados, 1);
+    assert.equal((await cargos(negocio)).length, 0, 'ya no queda un cargo pendiente perdonable');
+    await pagarCargoPendiente(ctx, negocio.token, activar);
     const f = await funciones(negocio);
     assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [2, 'equipo']);
-    assert.equal((await cargos(negocio)).length, 1, 'la administradora que atiende ocupa un puesto más: cargo proporcional');
+    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pagado', 'pasarela']]);
 
     const desactivar = await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: false } });
     assert.equal(desactivar.estado, 200);
@@ -319,11 +324,17 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     const negocio = await registrar();
     await agregarVarios(negocio, 1);
     await pagarPlan(negocio, 'mensual', 15, 1);
-    // "Yo también atiendo clientes" sigue creando un cargo pendiente (se perdona al renovar); el profesional nuevo,
-    // en cambio, se cobra por adelantado con la pasarela
-    assert.equal((await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } })).estado, 200);
+    // Un cargo pendiente de antes (como los que creaba "Yo también atiendo" antes de la migración 042) se perdona al
+    // activar el plan; el profesional nuevo se cobra por adelantado con la pasarela
+    await ctx.pool.query(
+      `INSERT INTO cargos (empresa_id, empresa_codigo, empresa_nombre, concepto, periodo, dias_restantes, dias_periodo, monto, fecha)
+       SELECT id, codigo_acceso, nombre, 'Cargo de antes', 'mensual', 15, 30, 12500, CURRENT_DATE FROM empresas WHERE id = $1`,
+      [negocio.id],
+    );
+    assert.equal((await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } })).json.perfil.estado, 'atencion_pendiente_pago');
+    await pagarCargoPendiente(ctx, negocio.token, await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } }));
     await agregarVarios(negocio, 1);
-    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pendiente', null], ['pagado', 'pasarela']]);
+    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pendiente', null], ['pagado', 'pasarela'], ['pagado', 'pasarela']]);
 
     const activar = await pedir(ctx, `/api/v1/superadmin/negocios/${negocio.id}/plan`, {
       method: 'POST',
@@ -333,7 +344,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(activar.estado, 200, activar.texto);
     assert.deepEqual(
       (await cargos(negocio)).map((c) => [c.estado, c.pagado_por]),
-      [['pagado', 'activacion'], ['pagado', 'pasarela']],
+      [['pagado', 'activacion'], ['pagado', 'pasarela'], ['pagado', 'pasarela']],
     );
     const historial = await ctx.pool.query('SELECT plan_equipo, periodo, precio::int AS precio, profesionales, origen FROM activaciones_plan WHERE empresa_id = $1', [negocio.id]);
     assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(TARIFA_INICIAL, 3, 'mensual'), profesionales: 3, origen: 'panel' }]);

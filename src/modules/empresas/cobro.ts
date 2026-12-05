@@ -8,8 +8,9 @@ import { buscarTarifa, tarifaVigente } from '../tarifas/tarifas.js';
 // Cobro por profesional. Cobrados = integrantes activos que atienden clientes. Los administradores que no
 // atienden no se cobran (hasta MAX_ADMINS_SIN_ATENDER por negocio). Ver src/config/planes.ts.
 
-// pendientes = profesionales pendientes de pago (inactivos, con su orden de pago abierta). No se cobran ni cuentan
-// para el nivel hasta que se aprueba su pago, pero sí ocupan un lugar en el máximo de profesionales (validarTopes).
+// pendientes = profesionales pendientes de pago (inactivos, con su orden de pago abierta) y atenciones pendientes de
+// pago (integrantes activos que aún no atienden, con la orden de su cargo). No se cobran ni cuentan para el nivel
+// hasta que se aprueba su pago, pero sí ocupan un lugar en el máximo de profesionales (validarTopes).
 export type ConteoEquipo = { cobrados: number; adminsSinAtender: number; pendientes?: number };
 
 export const contarEquipoCobrable = async (db: Consultable, empresaId: string): Promise<ConteoEquipo> => {
@@ -17,7 +18,7 @@ export const contarEquipoCobrable = async (db: Consultable, empresaId: string): 
     await db.query<{ cobrados: number; admins_sin_atender: number; pendientes: number }>(
       `SELECT count(*) FILTER (WHERE activo AND atiende_clientes)::int AS cobrados,
               count(*) FILTER (WHERE activo AND NOT atiende_clientes AND es_admin)::int AS admins_sin_atender,
-              count(*) FILTER (WHERE NOT activo)::int AS pendientes
+              count(*) FILTER (WHERE orden_pago_id IS NOT NULL)::int AS pendientes
        FROM barberos WHERE empresa_id = $1 AND (activo OR orden_pago_id IS NOT NULL)`,
       [empresaId],
     )
@@ -215,7 +216,7 @@ export type OrdenDeCargo = {
 
 export type MotivoRevision = 'invitacion_cancelada' | 'profesional_ya_activo' | 'profesional_no_existe';
 
-// La pasarela aprobó el cargo de un profesional pendiente. Corre dentro de la transacción que bloqueó la orden
+// La pasarela aprobó el cargo de un profesional pendiente (o de la atención pendiente de un integrante activo). Corre dentro de la transacción que bloqueó la orden
 // (pagos.servicio.ts, aplicar) y bloquea después la empresa y al profesional (mismo orden que activarPlanEmpresa).
 // Nunca activa ni cambia el plan. Si el profesional ya no está pendiente (invitación cancelada, ya activo por otra
 // orden o no existe) no hace nada y devuelve el motivo: la orden queda "requiere revisión".
@@ -226,14 +227,16 @@ export const activarProfesionalPagado = async (
 ): Promise<{ activado: true } | { activado: false; motivo: MotivoRevision }> => {
   await db.query('SELECT id FROM empresas WHERE id = $1 FOR UPDATE', [o.empresaId]);
   const b = (
-    await db.query<{ activo: boolean; orden_pago_id: string | null }>(
-      'SELECT activo, orden_pago_id::text AS orden_pago_id FROM barberos WHERE id = $1 AND empresa_id = $2 FOR UPDATE',
+    await db.query<{ activo: boolean; atiende_clientes: boolean; orden_pago_id: string | null }>(
+      'SELECT activo, atiende_clientes, orden_pago_id::text AS orden_pago_id FROM barberos WHERE id = $1 AND empresa_id = $2 FOR UPDATE',
       [o.barberoId, o.empresaId],
     )
   ).rows[0];
   if (!b) return { activado: false, motivo: 'profesional_no_existe' };
-  if (b.activo) return { activado: false, motivo: 'profesional_ya_activo' };
-  if (b.orden_pago_id === null) return { activado: false, motivo: 'invitacion_cancelada' };
+  // Ya no está pendiente: si ya atiende (lo activó otra orden) es un pago repetido; si no, se canceló
+  if (b.orden_pago_id === null) {
+    return { activado: false, motivo: b.activo && b.atiende_clientes ? 'profesional_ya_activo' : 'invitacion_cancelada' };
+  }
 
   const f = await leerCobro(db, o.empresaId);
   const { cobrados } = await contarEquipoCobrable(db, o.empresaId);
@@ -245,7 +248,13 @@ export const activarProfesionalPagado = async (
     registro.warn('cargo_aprobado_condiciones_cambiadas', { referencia: o.referencia, empresaId: o.empresaId, avisos });
   }
 
-  await db.query('UPDATE barberos SET activo = true, orden_pago_id = NULL WHERE id = $1', [o.barberoId]);
+  // Profesional pendiente: queda activo. Atención pendiente (ya activo): empieza a atender clientes.
+  await db.query(
+    b.activo
+      ? 'UPDATE barberos SET atiende_clientes = true, orden_pago_id = NULL WHERE id = $1'
+      : 'UPDATE barberos SET activo = true, orden_pago_id = NULL WHERE id = $1',
+    [o.barberoId],
+  );
   // El puesto queda pagado solo ahora, con el pago aprobado
   await db.query('UPDATE empresas SET profesionales_pagados = profesionales_pagados + 1 WHERE id = $1', [o.empresaId]);
   await db.query(
