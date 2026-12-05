@@ -9,7 +9,7 @@ import {
   precioPara,
   precioPuesto,
 } from '../src/config/planes.js';
-import { type Contexto, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { type Contexto, crearSuperadmin, iniciar, pagarCargoPendiente, pedir, registrarEmpresa } from './apoyo/servidor.js';
 import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const MAXIMO_PROFESIONALES = `Un negocio puede tener hasta 10 profesionales que atienden clientes. Para agregar a alguien más, quita primero a quien ya no trabaje en el negocio.`;
@@ -53,7 +53,8 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
   let contador = 0;
 
   before(async () => {
-    ctx = await iniciar();
+    // Agregar un profesional con cargo lo deja pendiente de pago: se paga con el proveedor simulado
+    ctx = await iniciar({ entorno: { URL_PAGOS: 'https://app.agendaya.test/pagos', PROVEEDOR_PAGO: 'simulado' } });
     tokenSuperadmin = await crearSuperadmin(ctx);
   });
   after(() => ctx.cerrar());
@@ -77,6 +78,8 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     for (let i = 0; i < cuantos; i++) {
       const r = await agregar(negocio);
       assert.equal(r.estado, 201, r.texto);
+      // Si genera cargo queda pendiente de pago: se paga (pasarela simulada) y el cargo queda pagado
+      await pagarCargoPendiente(ctx, negocio.token, r);
       ids.push(r.json.id);
     }
     return ids;
@@ -224,17 +227,19 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
       },
       {
         tipo: 'profesional_adicional',
-        estado: 'pendiente',
+        estado: 'pagado',
         periodo: 'mensual',
         moneda: 'COP',
         dias_restantes: 15,
         dias_periodo: dias,
         barbero_id: nuevo,
         empresa_codigo: negocio.codigo,
-        pagado_en: null,
+        pagado_en: cargo.pagado_en,
       },
     );
-    assert.equal(cargo.concepto, `Profesional 2 del plan mensual: 15 de ${dias} días`);
+    assert.ok(cargo.pagado_en, 'se cobra por adelantado con la pasarela');
+    assert.equal(cargo.pagado_por, 'pasarela');
+    assert.equal(cargo.concepto, `Profesional 2 del plan mensual: 15 de ${dias} días (pago en línea)`);
     assert.equal((await nivelEnBase(negocio)).profesionales_pagados, 2, 'lo pagado ahora cubre a los dos');
   });
 
@@ -257,7 +262,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
       filas.map((c) => Number(c.monto)),
       [2, 3].map((k) => Math.max(TARIFA_INICIAL.cargoProporcionalMinimo, Math.round((precioPuesto(TARIFA_INICIAL, k, 'anual') * 100) / dias))),
     );
-    assert.deepEqual(filas.map((c) => c.concepto), [`Profesional 2 del plan anual: 100 de ${dias} días`, `Profesional 3 del plan anual: 100 de ${dias} días`]);
+    assert.deepEqual(filas.map((c) => c.concepto), [2, 3].map((k) => `Profesional ${k} del plan anual: 100 de ${dias} días (pago en línea)`));
     assert.equal((await nivelEnBase(anual)).profesionales_pagados, 3);
   });
 
@@ -314,8 +319,11 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     const negocio = await registrar();
     await agregarVarios(negocio, 1);
     await pagarPlan(negocio, 'mensual', 15, 1);
-    await agregarVarios(negocio, 2);
-    assert.equal((await cargos(negocio)).filter((c) => c.estado === 'pendiente').length, 2);
+    // "Yo también atiendo clientes" sigue creando un cargo pendiente (se perdona al renovar); el profesional nuevo,
+    // en cambio, se cobra por adelantado con la pasarela
+    assert.equal((await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } })).estado, 200);
+    await agregarVarios(negocio, 1);
+    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pendiente', null], ['pagado', 'pasarela']]);
 
     const activar = await pedir(ctx, `/api/v1/superadmin/negocios/${negocio.id}/plan`, {
       method: 'POST',
@@ -325,7 +333,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(activar.estado, 200, activar.texto);
     assert.deepEqual(
       (await cargos(negocio)).map((c) => [c.estado, c.pagado_por]),
-      [['pagado', 'activacion'], ['pagado', 'activacion']],
+      [['pagado', 'activacion'], ['pagado', 'pasarela']],
     );
     const historial = await ctx.pool.query('SELECT plan_equipo, periodo, precio::int AS precio, profesionales, origen FROM activaciones_plan WHERE empresa_id = $1', [negocio.id]);
     assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(TARIFA_INICIAL, 3, 'mensual'), profesionales: 3, origen: 'panel' }]);

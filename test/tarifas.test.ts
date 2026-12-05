@@ -13,7 +13,7 @@ import {
 import { aplicarMigraciones } from '../src/db/migraciones.js';
 import type { ProveedorPago } from '../src/modules/pagos/proveedor.js';
 import { crearBaseDePrueba } from './apoyo/baseDePrueba.js';
-import { type Contexto, CLAVE_ADMIN, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { type Contexto, CLAVE_ADMIN, crearSuperadmin, iniciar, pagarCargoPendiente, pedir, registrarEmpresa } from './apoyo/servidor.js';
 import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const URL_PAGOS = 'https://app.agendaya.test/pagos';
@@ -391,6 +391,8 @@ describe('cambio de tarifa: órdenes pendientes, órdenes nuevas y cargos propor
         body: { nombre: `Profesional ${n}`, usuario: `prof.tarifa.${empresaId.slice(0, 6)}.${n}`, clave: CLAVE_ADMIN, rol: 'empleado' },
       });
       assert.equal(r.estado, 201, r.texto);
+      // El 2.º queda pendiente de pago: se paga y su cargo queda guardado
+      await pagarCargoPendiente(ctx, token, r);
     }
     const cargos = await filas(ctx, 'SELECT monto, dias_restantes, dias_periodo FROM cargos WHERE empresa_id = $1', [empresaId]);
     assert.equal(cargos.length, 1, 'el 1.º ya estaba pagado; el 2.º genera cargo');
@@ -478,7 +480,7 @@ describe('migración 039: tarifas', () => {
         );
       const antes = { activaciones: await foto('activaciones_plan'), ordenes: await foto('ordenes_pago') };
 
-      await aplicarMigraciones(base.pool);
+      await aplicarMigraciones(base.pool, { hasta: '039' });
 
       const [{ id: inicial }] = (await base.pool.query('SELECT min(id) AS id FROM tarifas')).rows;
       const despues = { activaciones: await foto('activaciones_plan'), ordenes: await foto('ordenes_pago') };

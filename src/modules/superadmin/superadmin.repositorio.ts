@@ -195,11 +195,16 @@ export type FilaPago = {
   id_externo: string | null;
   creada_en: Date;
   activada_en: Date | null;
+  tipo: string;
+  barbero_id: string | null;
+  requiere_revision: string | null;
+  cancelada_en: Date | null;
   total: number;
 };
 
 const COLUMNAS_PAGO = `o.referencia, o.empresa_id, COALESCE(e.codigo_acceso, o.empresa_codigo) AS empresa_codigo, e.nombre AS empresa_nombre,
        o.proveedor, o.periodo, o.profesionales, o.monto_centavos::text, o.moneda, o.estado, o.id_externo, o.creada_en, o.activada_en,
+       o.tipo, o.barbero_id, o.requiere_revision, o.cancelada_en,
        count(*) OVER ()::int AS total`;
 
 // La orden se conserva aunque el negocio se elimine (sin llave foránea): en ese caso el nombre queda vacío
@@ -561,6 +566,7 @@ export const cargosDelMes = async (db: Consultable) =>
 // - cortesia: plan regalado. No es ingreso (se cuenta aparte).
 // - sin_clasificar: activaciones sin método (panel de antes, comando, histórico y las 'manual' del flujo retirado) y
 //   cargos marcados como pagados por el comando o el panel. Nada prueba que se haya cobrado: van aparte, al precio de lista.
+// - Un cargo cobrado por la pasarela (pagado_por 'pasarela': profesional pendiente de pago) es ingreso real de la pasarela.
 // Un cargo pagado junto con una activación (pagado_por 'activacion') ya va dentro del precio de esa activación.
 const MOVIMIENTOS = `(
   SELECT a.fecha, 'activacion' AS tipo,
@@ -573,7 +579,7 @@ const MOVIMIENTOS = `(
               ELSE a.precio END AS monto
   FROM activaciones_plan a
   UNION ALL
-  SELECT c.fecha_pago, 'cargo', 'sin_clasificar', c.monto
+  SELECT c.fecha_pago, 'cargo', CASE WHEN c.pagado_por = 'pasarela' THEN 'pasarela' ELSE 'sin_clasificar' END, c.monto
   FROM cargos c WHERE c.estado = 'pagado' AND c.pagado_por IS DISTINCT FROM 'activacion'
 ) mv`;
 

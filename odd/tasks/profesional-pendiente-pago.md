@@ -19,9 +19,9 @@ Rama: `feat/profesional-pendiente-pago` (desde `feat/uso-mensual`). Entrega: sol
 
 ## Tasks
 
-- T1 (S1, S2, S4, S5, S7, S9) migración 041 — inline — pendiente
-- T2 (S1, S5, S7) crear pendiente + orden, reintentar y cancelar — inline — pendiente
-- T3 (S2, S4, S6, S8, S9, S10) activar al aprobar, superadmin, pruebas y AGENTS.md — inline — pendiente
+- T1 (S1, S2, S4, S5, S7, S9) migración 041 — inline — hecho (cfb7036)
+- T2 (S1, S5, S7) crear pendiente + orden, reintentar y cancelar — inline — hecho (9ee8eb9)
+- T3 (S2, S4, S6, S8, S9, S10) activar al aprobar, superadmin, pruebas y AGENTS.md — inline — hecho (último commit de la rama, "feat(pagos): activar al profesional pendiente…")
 
 Ruta: todo inline (una sola unidad de comportamiento encadenada; sin razón de escritor delegado).
 
@@ -29,3 +29,6 @@ Ruta: todo inline (una sola unidad de comportamiento encadenada; sin razón de e
 
 - L1 (2026-12-04, pedido original): ver Specs S1-S11 (texto del usuario citado tal cual).
 - L2: suposición: además de lo pedido, los cargos cobrados por la pasarela cuentan como ingreso real de la pasarela en /superadmin/ingresos (si no, quedarían mal en "sinClasificar").
+- L3: evidencia: `npm run typecheck` limpio; `npm test` 618/618 (16 nuevas en test/profesionalPendientePago.test.ts). Pruebas viejas adaptadas al flujo nuevo (cobro, proximoProfesional, tarifas: pagan el pendiente con el simulado); la de la migración 039 ahora migra solo hasta 039.
+- L4: el commit 2 por sí solo no tiene la rama de aprobación (una orden de cargo aprobada en ese punto iría por la del plan); solo la rama completa es válida.
+- L5: pendiente fuera de alcance: PATCH /equipo/:id con atiendeClientes y "Yo también atiendo" siguen con el cargo pendiente viejo (perdonado al renovar). Reintentar y cancelar exigen suscripción vigente (permisos.admin).

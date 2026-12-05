@@ -75,7 +75,7 @@ type CifrasReales = {
   neto: number;
   // Activaciones cobradas (pasarela, transferencia y efectivo; sin cortesías)
   activaciones: number;
-  // Cargos proporcionales con cobro probado. Hoy ninguno lo tiene (ver sinClasificar): siempre 0.
+  // Cargos proporcionales con cobro probado: los cobrados por la pasarela (profesional pendiente de pago)
   cargosPagados: number;
   porMetodo: PorMetodo;
 };
@@ -90,15 +90,16 @@ const metodosVacios = (): PorMetodo => ({
 const sinClasificarVacio = (): SinClasificar => ({ total: 0, activaciones: 0, cargos: 0 });
 
 // La comisión de la pasarela solo se aplica a lo cobrado por la pasarela (una transacción por pago)
-const cifrasReales = (m: PorMetodo): CifrasReales => {
+// cargos = cuántas de las transacciones de la pasarela fueron cargos de un profesional (no activaciones)
+const cifrasReales = (m: PorMetodo, cargos = 0): CifrasReales => {
   const bruto = m.pasarela.monto + m.transferencia.monto + m.efectivo.monto;
   const comision = m.pasarela.cantidad ? comisionPasarela(m.pasarela.monto, m.pasarela.cantidad) : 0;
   return {
     bruto,
     comisionPasarela: comision,
     neto: bruto - comision,
-    activaciones: m.pasarela.cantidad + m.transferencia.cantidad + m.efectivo.cantidad,
-    cargosPagados: 0,
+    activaciones: m.pasarela.cantidad + m.transferencia.cantidad + m.efectivo.cantidad - cargos,
+    cargosPagados: cargos,
     porMetodo: m,
   };
 };
@@ -193,6 +194,12 @@ const armarPago = (p: FilaPago) => ({
   idExterno: p.id_externo,
   creadaEn: aIsoEnZona(p.creada_en, ZONA_PLATAFORMA),
   activadaEn: p.activada_en ? aIsoEnZona(p.activada_en, ZONA_PLATAFORMA) : null,
+  // plan: activa o renueva el plan | cargo_profesional: activa a un profesional pendiente de pago
+  tipo: p.tipo,
+  barberoId: p.barbero_id,
+  // Pago aprobado que no se aplicó (invitación cancelada, profesional ya activo o inexistente): revisar. null = no
+  requiereRevision: p.requiere_revision,
+  canceladaEn: p.cancelada_en ? aIsoEnZona(p.cancelada_en, ZONA_PLATAFORMA) : null,
   zonaHoraria: ZONA_PLATAFORMA,
 });
 
@@ -337,6 +344,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
 
       // Agrupa por mes: lo real por método y lo sin clasificar aparte
       const metodosPorMes = new Map<string, PorMetodo>();
+      const cargosPorMes = new Map<string, number>();
       const sinClasificarPorMes = new Map<string, SinClasificar>();
       for (const f of meses) {
         if (f.clase === 'sin_clasificar') {
@@ -348,6 +356,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
           continue;
         }
         const m = metodosPorMes.get(f.mes) ?? metodosVacios();
+        if (f.tipo === 'cargo') cargosPorMes.set(f.mes, (cargosPorMes.get(f.mes) ?? 0) + f.cantidad);
         if (f.clase === 'cortesia') m.cortesia.cantidad += f.cantidad;
         else {
           m[f.clase].monto += Number(f.total);
@@ -355,7 +364,7 @@ export const crearServicioSuperadmin = ({ pool, tokens, secreto, intentos, pagos
         }
         metodosPorMes.set(f.mes, m);
       }
-      const porMes = new Map([...metodosPorMes].map(([clave, m]) => [clave, cifrasReales(m)]));
+      const porMes = new Map([...metodosPorMes].map(([clave, m]) => [clave, cifrasReales(m, cargosPorMes.get(clave) ?? 0)]));
       const vacio = cifrasReales(metodosVacios());
       // `total` repite el bruto (así lo leía la app antes de la comisión)
       const conTotal = <T extends CifrasReales>(c: T) => ({ ...c, total: c.bruto });

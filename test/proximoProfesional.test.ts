@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { type Contexto, CLAVE_ADMIN, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { type Contexto, CLAVE_ADMIN, crearSuperadmin, iniciar, pagarCargoPendiente, pedir, registrarEmpresa } from './apoyo/servidor.js';
 
 // GET /funciones → proximoProfesional: el cargo que se mostraría debe ser EXACTAMENTE el que se crea al agregar
 // de verdad al profesional (mismo cálculo: simularAgregarProfesional / reajustarCobro en cobro.ts).
@@ -28,6 +28,8 @@ const agregar = async (ctx: Contexto, token: string, empresaId: string, i: numbe
     body: { nombre: `Profesional ${i}`, usuario: `prox.${empresaId.slice(0, 8)}.${i}`, clave: CLAVE_ADMIN, rol: 'empleado' },
   });
   assert.equal(r.estado, 201, r.texto);
+  // Con cargo queda pendiente de pago: se paga con el proveedor simulado y el cargo queda guardado
+  await pagarCargoPendiente(ctx, token, r);
 };
 
 const proximo = async (ctx: Contexto, token: string) => {
@@ -65,7 +67,7 @@ describe('/funciones → proximoProfesional', () => {
   let ctx: Contexto;
   let superadmin: string;
   before(async () => {
-    ctx = await iniciar();
+    ctx = await iniciar({ entorno: { URL_PAGOS: 'https://app.agendaya.test/pagos', PROVEEDOR_PAGO: 'simulado' } });
     superadmin = await crearSuperadmin(ctx);
   });
   after(() => ctx.cerrar());
@@ -145,7 +147,7 @@ describe('/funciones → proximoProfesional con un cambio de tarifa', () => {
   let ctx: Contexto;
   let superadmin: string;
   before(async () => {
-    ctx = await iniciar();
+    ctx = await iniciar({ entorno: { URL_PAGOS: 'https://app.agendaya.test/pagos', PROVEEDOR_PAGO: 'simulado' } });
     superadmin = await crearSuperadmin(ctx);
   });
   after(() => ctx.cerrar());

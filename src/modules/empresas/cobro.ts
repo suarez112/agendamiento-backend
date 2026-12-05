@@ -2,6 +2,7 @@ import { cargoProporcional, MAX_ADMINS_SIN_ATENDER, planParaPersonas, type Perio
 import { ZONA_PLATAFORMA } from '../../config/plataforma.js';
 import type { Consultable } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
+import { registro } from '../../shared/registro.js';
 import { buscarTarifa, tarifaVigente } from '../tarifas/tarifas.js';
 
 // Cobro por profesional. Cobrados = integrantes activos que atienden clientes. Los administradores que no
@@ -198,3 +199,73 @@ export const marcarCargosPagados = async (
     )
   ).rows;
 
+// ---- Profesional pendiente de pago ----
+
+export type OrdenDeCargo = {
+  id: string;
+  referencia: string;
+  empresaId: string;
+  barberoId: string;
+  montoCentavos: number;
+  periodo: Periodo;
+  diasRestantes: number;
+  diasPeriodo: number;
+  k: number;
+};
+
+export type MotivoRevision = 'invitacion_cancelada' | 'profesional_ya_activo' | 'profesional_no_existe';
+
+// La pasarela aprobó el cargo de un profesional pendiente. Corre dentro de la transacción que bloqueó la orden
+// (pagos.servicio.ts, aplicar) y bloquea después la empresa y al profesional (mismo orden que activarPlanEmpresa).
+// Nunca activa ni cambia el plan. Si el profesional ya no está pendiente (invitación cancelada, ya activo por otra
+// orden o no existe) no hace nada y devuelve el motivo: la orden queda "requiere revisión".
+// Si cambiaron las condiciones (plan vencido, máximo alcanzado) lo activa igual, porque ya pagó, y deja aviso.
+export const activarProfesionalPagado = async (
+  db: Consultable,
+  o: OrdenDeCargo,
+): Promise<{ activado: true } | { activado: false; motivo: MotivoRevision }> => {
+  await db.query('SELECT id FROM empresas WHERE id = $1 FOR UPDATE', [o.empresaId]);
+  const b = (
+    await db.query<{ activo: boolean; orden_pago_id: string | null }>(
+      'SELECT activo, orden_pago_id::text AS orden_pago_id FROM barberos WHERE id = $1 AND empresa_id = $2 FOR UPDATE',
+      [o.barberoId, o.empresaId],
+    )
+  ).rows[0];
+  if (!b) return { activado: false, motivo: 'profesional_no_existe' };
+  if (b.activo) return { activado: false, motivo: 'profesional_ya_activo' };
+  if (b.orden_pago_id === null) return { activado: false, motivo: 'invitacion_cancelada' };
+
+  const f = await leerCobro(db, o.empresaId);
+  const { cobrados } = await contarEquipoCobrable(db, o.empresaId);
+  const { maxProfesionales } = await tarifaVigente(db);
+  const avisos: string[] = [];
+  if (!f || f.estado_suscripcion !== 'activa' || f.dias_restantes === null || f.dias_restantes <= 0) avisos.push('plan_no_vigente');
+  if (cobrados + 1 > maxProfesionales) avisos.push('maximo_profesionales');
+  if (avisos.length) {
+    registro.warn('cargo_aprobado_condiciones_cambiadas', { referencia: o.referencia, empresaId: o.empresaId, avisos });
+  }
+
+  await db.query('UPDATE barberos SET activo = true, orden_pago_id = NULL WHERE id = $1', [o.barberoId]);
+  // El puesto queda pagado solo ahora, con el pago aprobado
+  await db.query('UPDATE empresas SET profesionales_pagados = profesionales_pagados + 1 WHERE id = $1', [o.empresaId]);
+  await db.query(
+    `INSERT INTO cargos (empresa_id, empresa_codigo, empresa_nombre, barbero_id, concepto, periodo, dias_restantes, dias_periodo,
+                         monto, fecha, estado, fecha_pago, pagado_en, pagado_por, orden_pago_id)
+     SELECT e.id, e.codigo_acceso, e.nombre, $2, $3, $4, $5, $6, $7, h.hoy, 'pagado', h.hoy, now(), 'pasarela', $8::bigint
+     FROM empresas e CROSS JOIN (SELECT (now() AT TIME ZONE '${ZONA_PLATAFORMA}')::date AS hoy) h
+     WHERE e.id = $1`,
+    [
+      o.empresaId,
+      o.barberoId,
+      `Profesional ${o.k} del plan ${o.periodo}: ${o.diasRestantes} de ${o.diasPeriodo} días (pago en línea)`,
+      o.periodo,
+      o.diasRestantes,
+      o.diasPeriodo,
+      o.montoCentavos / 100,
+      o.id,
+    ],
+  );
+  // Nivel con el profesional ya activo (no crea cargos: su puesto ya quedó pagado)
+  await reajustarCobro(db, o.empresaId, o.barberoId);
+  return { activado: true };
+};

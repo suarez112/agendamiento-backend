@@ -5,7 +5,7 @@ import { enTransaccion } from '../../db/pool.js';
 import { ErrorApp, errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
 import { activarPlanEmpresa } from '../empresas/activacion.js';
-import { contarEquipoCobrable, type CargoAlAgregar } from '../empresas/cobro.js';
+import { activarProfesionalPagado, contarEquipoCobrable, type CargoAlAgregar } from '../empresas/cobro.js';
 import type { Consultable } from '../../db/pool.js';
 import { registrarActividad } from '../superadmin/superadmin.repositorio.js';
 import { tarifaVigente } from '../tarifas/tarifas.js';
@@ -239,6 +239,7 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
         return { orden: aOrden(g), inconsistente: false };
       }
 
+      if (f.tipo === 'cargo_profesional') return aplicarCargo(tx, f, resultado);
       const activada = await activarPlanEmpresa(tx, f.empresa_id, f.periodo, 'pasarela', {
         profesionales: f.profesionales,
         // Lo cobrado es el monto guardado en la orden (nunca se recalcula con la tarifa de hoy)
@@ -264,6 +265,51 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
       });
       return { orden: aOrden(g), inconsistente: false };
     });
+
+  // Cargo de un profesional pendiente aprobado por la pasarela (ya bloqueada la orden y comprobados referencia, monto y
+  // moneda). Nunca toca el plan (no llama a activarPlanEmpresa). Si el profesional ya no está pendiente, la orden
+  // queda aprobada SIN activar nada y marcada "requiere revisión" (visible en /superadmin/pagos), con aviso en el log.
+  const aplicarCargo = async (tx: pg.PoolClient, f: FilaOrden, resultado: ResultadoPago) => {
+    const r = await activarProfesionalPagado(tx, {
+      id: f.id,
+      referencia: f.referencia,
+      empresaId: f.empresa_id,
+      barberoId: f.barbero_id!,
+      montoCentavos: Number(f.monto_centavos),
+      periodo: f.periodo,
+      diasRestantes: f.dias_restantes!,
+      diasPeriodo: f.dias_periodo!,
+      k: f.profesionales,
+    });
+    if (!r.activado) {
+      registro.warn('pago_requiere_revision', { referencia: f.referencia, empresaId: f.empresa_id, motivo: r.motivo });
+    }
+    const g = (
+      await tx.query<FilaOrden>(
+        `UPDATE ordenes_pago
+         SET estado = 'aprobada', id_externo = $2, actualizada_en = now(),
+             activada_en = CASE WHEN $3::varchar IS NULL THEN now() END, requiere_revision = $3::varchar
+         WHERE id = $1 RETURNING ${COLUMNAS}`,
+        [f.id, resultado.idExterno, r.activado ? null : r.motivo],
+      )
+    ).rows[0];
+    const empresa = (await tx.query<{ nombre: string }>('SELECT nombre FROM empresas WHERE id = $1', [f.empresa_id])).rows[0];
+    await registrarActividad(tx, {
+      superadminId: 'sistema',
+      superadminCorreo: `pasarela:${f.proveedor}`,
+      accion: 'pago_aprobado',
+      empresa: { id: f.empresa_id, codigo_acceso: f.empresa_codigo ?? '', nombre: empresa?.nombre ?? '' },
+      referencia: f.referencia,
+      detalle: {
+        tipo: f.tipo,
+        barberoId: f.barbero_id,
+        monto: Number(f.monto_centavos) / 100,
+        idExterno: resultado.idExterno,
+        requiereRevision: r.activado ? null : r.motivo,
+      },
+    });
+    return { orden: aOrden(g), inconsistente: false };
+  };
 
   // Pregunta a la pasarela y aplica el resultado. Es seguro repetirla.
   const confirmarFila = async (orden: FilaOrden, idExterno?: string) => {
@@ -362,6 +408,14 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     if (inconsistente) {
       await registrar('inconsistente', { estadoPasarela: consulta.estado });
       throw errores.conflicto('El pago de la pasarela no coincide con la orden (monto, moneda o referencia). No se activó el plan.');
+    }
+    if (orden.requiereRevision && !f.requiere_revision) {
+      await registrar('requiere_revision', { idExterno: consulta.idExterno, motivo: orden.requiereRevision });
+      return respuesta(
+        'requiere_revision',
+        'La pasarela confirmó el pago, pero el profesional ya no estaba pendiente: no se activó nada. Revisa la orden.',
+        orden,
+      );
     }
     if (orden.activada && !f.activada_en) {
       await registrar('activada', { idExterno: consulta.idExterno });
