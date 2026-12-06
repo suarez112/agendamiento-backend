@@ -142,11 +142,11 @@ describe('horas disponibles (cálculo)', () => {
     assert.deepEqual(inicios(horas), [hm(10, 30), hm(11), hm(11, 30)]);
   });
 
-  test('respeta el intervalo del negocio (cada 10, 20, 30, 40, 50 o 60 minutos)', () => {
+  test('respeta el intervalo del negocio (cada 10, 20, 30, 40, 50 o 60 minutos, contado desde la apertura)', () => {
     for (const intervalo of [10, 20, 30, 40, 50, 60]) {
       const horas = calcularHoras({ apertura: hm(8), cierre: hm(12), ocupados: [], duracion: 30, intervalo, servicioMasCorto: 10 });
       for (const { inicio, pegada } of horas) {
-        assert.ok(pegada || inicio % intervalo === 0, `intervalo ${intervalo}: ${inicio}`);
+        assert.ok(pegada || (inicio - hm(8)) % intervalo === 0, `intervalo ${intervalo}: ${inicio}`);
       }
       assert.equal(horas[0].inicio, hm(8));
       assert.equal(horas.at(-1)!.inicio, hm(11, 30));
