@@ -331,15 +331,18 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     return confirmarFila(await buscarOrden(empresaId, referencia), idExterno);
   };
 
-  // Resultado público (sin sesión): la referencia es larga y aleatoria, y solo se responde el estado, el nivel y el
-  // vencimiento cuando está aprobada. Nada de montos ni datos de personas.
+  // Resultado público (sin sesión): la referencia es larga y aleatoria, y solo se responde el estado, el tipo de orden y,
+  // cuando está aprobada, el nivel y el vencimiento. Nada de montos ni datos de personas.
   const estadoPublico = async (referencia: string, idExterno?: string) => {
     requerirProveedor();
     const f = (await pool.query<FilaOrden>(`SELECT ${COLUMNAS} FROM ordenes_pago WHERE referencia = $1`, [referencia])).rows[0];
     if (!f) throw errores.noEncontrado('Orden no encontrada');
     const orden = await confirmarFila(f, idExterno);
-    if (orden.estado === 'pendiente') return { estado: 'pendiente' as EstadoPublico };
-    if (orden.estado !== 'aprobada') return { estado: 'rechazado' as EstadoPublico };
+    // tipo: si la orden paga el plan o el cargo de un profesional (la app decide a qué pantalla volver). Sin monto ni
+    // datos del profesional.
+    const tipo = f.tipo;
+    if (orden.estado === 'pendiente') return { estado: 'pendiente' as EstadoPublico, tipo };
+    if (orden.estado !== 'aprobada') return { estado: 'rechazado' as EstadoPublico, tipo };
     const e = (
       await pool.query<{ plan_equipo: string; suscripcion_fin: string | null }>(
         "SELECT plan_equipo, to_char(suscripcion_fin, 'YYYY-MM-DD') AS suscripcion_fin FROM empresas WHERE id = $1",
@@ -349,6 +352,7 @@ export const crearServicioPagos = ({ pool, proveedor, urlPagos, esDePrueba = fal
     const plan = e ? buscarPlan(e.plan_equipo) : undefined;
     return {
       estado: 'aprobado' as EstadoPublico,
+      tipo,
       nivel: plan ? { id: plan.id, nombre: plan.nombre } : null,
       vencimiento: e?.suscripcion_fin ?? null,
     };

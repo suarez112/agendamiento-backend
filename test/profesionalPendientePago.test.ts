@@ -195,6 +195,39 @@ describe('profesional pendiente de pago (proveedor simulado)', () => {
     assert.equal((await filas(ctx, 'SELECT 1 FROM cargos WHERE empresa_id = $1', [empresaId])).length, 1);
   });
 
+  test('estado público y confirmar traen "tipo": "cargo_profesional", sin montos nuevos ni datos del profesional', async () => {
+    const { token } = await negocioConPlan(ctx, superadmin);
+    const usuario = `tipo.${++u}`;
+    const r = await agregar(ctx, token, usuario);
+    const referencia = r.json.pago.referencia as string;
+    const estadoPublico = (id?: string) => pedir(ctx, `/api/v1/pagos/ordenes/${referencia}/estado${id ? `?id=${id}` : ''}`);
+
+    const pendiente = await estadoPublico();
+    assert.equal(pendiente.estado, 200, pendiente.texto);
+    assert.deepEqual(pendiente.json, { estado: 'pendiente', tipo: 'cargo_profesional' });
+
+    await pagarSimulado(ctx, r.json.pago.urlPago, 'aprobar');
+    const aprobado = await estadoPublico(`sim_${referencia}`);
+    assert.equal(aprobado.estado, 200, aprobado.texto);
+    assert.deepEqual(Object.keys(aprobado.json).sort(), ['estado', 'nivel', 'tipo', 'vencimiento']);
+    assert.equal(aprobado.json.estado, 'aprobado');
+    assert.equal(aprobado.json.tipo, 'cargo_profesional');
+    const texto = JSON.stringify(aprobado.json);
+    for (const dato of [usuario, `Profesional ${usuario}`, r.json.id, String(r.json.pago.monto)]) {
+      assert.ok(!texto.includes(dato), `el estado público no expone ${dato}`);
+    }
+
+    const c = await confirmar(ctx, token, referencia);
+    assert.equal(c.estado, 200, c.texto);
+    assert.equal(c.json.tipo, 'cargo_profesional');
+    assert.deepEqual(
+      Object.keys(c.json).sort(),
+      ['activada', 'estado', 'moneda', 'monto', 'periodo', 'profesionales', 'proveedor', 'referencia', 'requiereRevision', 'tipo'],
+      'confirmar no agrega campos nuevos',
+    );
+    assert.ok(!JSON.stringify(c.json).includes(usuario), 'confirmar no expone el nombre ni el usuario del profesional');
+  });
+
   test('puesto ya pagado: borrar y volver a crear no cobra otra vez', async () => {
     const { token, empresaId } = await negocioConPlan(ctx, superadmin);
     const r = await agregar(ctx, token);
