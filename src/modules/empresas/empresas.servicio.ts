@@ -308,14 +308,24 @@ type PerfilConHorario = { perfil: FilaPerfilEmpresa; horario: ReturnType<typeof 
 
 const numeroONulo = (valor: string | null) => (valor === null ? null : Number(valor));
 
+// Sin pin, una dirección no sirve para buscar en el mapa si tiene menos de 5 caracteres o es una sola palabra sin
+// números ("Centro"): Google Maps llevaría a cualquier lado. "Cra 5 #3" sí sirve.
+const direccionUtilParaMapa = (direccion: string | null) => {
+  const d = (direccion ?? '').trim();
+  if (d.length < 5) return false;
+  return /\s/.test(d) || /\d/.test(d);
+};
+
 // Enlace de Google Maps (no necesita clave de API): con las coordenadas si el negocio
-// las tiene; si no, con la dirección, el municipio y el departamento. null si no hay datos.
+// las tiene; si no, con la dirección, el municipio y el departamento. null si no hay pin y
+// la dirección no sirve para el mapa (la app oculta el botón).
 export const enlaceGoogleMaps = (p: FilaPerfilEmpresa) => {
-  const consulta =
-    p.latitud !== null && p.longitud !== null
-      ? `${Number(p.latitud)},${Number(p.longitud)}`
-      : [p.direccion, p.ciudad, p.departamento].filter(Boolean).join(', ');
-  return consulta ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(consulta)}` : null;
+  const conPin = p.latitud !== null && p.longitud !== null;
+  if (!conPin && !direccionUtilParaMapa(p.direccion)) return null;
+  const consulta = conPin
+    ? `${Number(p.latitud)},${Number(p.longitud)}`
+    : [p.direccion?.trim(), p.ciudad, p.departamento].filter(Boolean).join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(consulta)}`;
 };
 
 // Enlace para abrir el chat de WhatsApp (el número en E.164 sin el "+"); null si no hay número
