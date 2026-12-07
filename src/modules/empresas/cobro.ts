@@ -150,6 +150,20 @@ export const cargoAlAgregar = async (db: Consultable, empresaId: string): Promis
   };
 };
 
+// Única fórmula del nivel: los profesionales cobrados y, durante la prueba gratuita, el número de empleados del
+// registro si es mayor. La usan reajustarCobro (nivel guardado) y nivelAlAgregar (nivel resultante de un alta).
+const nivelSegun = (f: Pick<FilaCobro, 'estado_suscripcion' | 'numero_empleados'>, cobrados: number) =>
+  planParaPersonas(Math.max(cobrados, f.estado_suscripcion === 'trial' ? f.numero_empleados : 0));
+
+// Nivel que tendría el negocio al agregar a una persona: suma un profesional solo si atiende clientes (un
+// administrador que no atiende no cambia el nivel). Un pendiente de pago se cuenta como si ya estuviera pagado:
+// solo se activa cuando se aprueba ese pago. Debe correr con la empresa bloqueada (misma transacción que el alta).
+export const nivelAlAgregar = async (db: Consultable, empresaId: string, conteo: ConteoEquipo, atiende: boolean) => {
+  const f = await leerCobro(db, empresaId);
+  if (!f) throw errores.noEncontrado('Establecimiento no encontrado');
+  return nivelSegun(f, conteo.cobrados + (atiende ? 1 : 0));
+};
+
 // Debe correr dentro de la transacción que cambió al equipo, con la empresa bloqueada (FOR UPDATE):
 // 1) recalcula el nivel con los profesionales cobrados (en la prueba, también el número de empleados del registro);
 // 2) crea un cargo 'pendiente' por cada profesional por encima de lo ya pagado (calcularCargos).
@@ -158,7 +172,7 @@ export const reajustarCobro = async (db: Consultable, empresaId: string, barbero
   const f = await leerCobro(db, empresaId);
   if (!f) return;
   const { cobrados } = await contarEquipoCobrable(db, empresaId);
-  const nivel = planParaPersonas(Math.max(cobrados, f.estado_suscripcion === 'trial' ? f.numero_empleados : 0));
+  const nivel = nivelSegun(f, cobrados);
   await db.query('UPDATE empresas SET plan_equipo = $2 WHERE id = $1', [empresaId, nivel.id]);
 
   const { periodo, cargos } = await calcularCargos(db, empresaId, f, cobrados);

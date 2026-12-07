@@ -163,16 +163,24 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.deepEqual(sinOcupacion.json.planRequerido, { id: 'equipo', nombre: 'Equipo' });
     assert.equal((await rentables()).json.planRequerido.id, 'pro');
     assert.equal((await mejores()).json.funcion, 'reportes_avanzados');
+    // Un administrador que no atiende no suma profesionales: el nivel sigue en Emprendedor
     const rol = await agregar(negocio, { rol: 'admin' });
     assert.equal(rol.estado, 403);
     assert.equal(rol.json.funcion, 'roles');
+    // El 1.er profesional deja el negocio en Emprendedor: sin comisiones
     const comision = await agregar(negocio, { porcentajeGanancia: 40 });
+    assert.equal(comision.estado, 403);
     assert.equal(comision.json.funcion, 'comisiones');
     const incluidas = (await funciones(negocio)).funciones.filter((f: { incluida: boolean }) => f.incluida).map((f: { id: string }) => f.id);
     assert.ok(!incluidas.includes('roles') && !incluidas.includes('ocupacion_profesional'));
 
+    // El 2.º profesional que atiende lleva el negocio a Equipo: ya puede llevar comisión (nivel resultante)
+    await agregarVarios(negocio, 1);
+    const segundo = await agregar(negocio, { porcentajeGanancia: 40 });
+    assert.equal(segundo.estado, 201, segundo.texto);
+    assert.equal(segundo.json.porcentajeGanancia, 40);
+
     // Equipo (2 a 5): ocupación y roles sí; servicios rentables todavía no
-    await agregarVarios(negocio, 2);
     assert.equal((await funciones(negocio)).nivel.id, 'equipo');
     assert.equal((await ocupacion()).estado, 200);
     assert.equal((await rentables()).estado, 403);
@@ -368,5 +376,115 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(suscripcion.json.plan, 'mensual');
     assert.equal(suscripcion.json.fechaFin, rows[0].fin);
     assert.equal(suscripcion.json.diasPruebaSumados, rows[0].dias);
+  });
+
+  // Rol y comisión al crear: se validan contra el nivel RESULTANTE (el que tendría el negocio con la persona nueva)
+  describe('rol y comisión al crear un integrante (nivel resultante)', () => {
+    const CLAVE = 'Clave-segura-1';
+    const login = (usuario: string) => pedir(ctx, '/api/v1/auth/login', { method: 'POST', body: { usuario, clave: CLAVE } });
+    const segundoAdmin = (negocio: Negocio, usuario: string) =>
+      agregar(negocio, { usuario, rol: 'admin', atiendeClientes: true, porcentajeGanancia: 40 });
+    const fila = async (id: string) =>
+      (await ctx.pool.query('SELECT activo, es_admin, atiende_clientes, porcentaje_ganancia::float AS porcentaje FROM barberos WHERE id = $1', [id]))
+        .rows[0];
+
+    test('en la prueba: el 2.º profesional puede ser administrador con 40 % y queda activo', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'emprendedor');
+      const r = await segundoAdmin(negocio, `rc.prueba.${contador}`);
+      assert.equal(r.estado, 201, r.texto);
+      assert.deepEqual([r.json.rol, r.json.atiendeClientes, r.json.porcentajeGanancia, r.json.estado], ['admin', true, 40, 'activo']);
+      assert.deepEqual(await fila(r.json.id), { activo: true, es_admin: true, atiende_clientes: true, porcentaje: 40 });
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'equipo');
+    });
+
+    test('con el plan pagado: queda pendiente sin iniciar sesión y, al aprobarse el pago, entra como administrador con su 40 %', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      await pagarPlan(negocio, 'mensual', 20, 1);
+      const usuario = `rc.pagado.${contador}`;
+      const r = await segundoAdmin(negocio, usuario);
+      assert.equal(r.estado, 201, r.texto);
+      assert.equal(r.json.estado, 'pendiente_pago');
+      assert.deepEqual(await fila(r.json.id), { activo: false, es_admin: true, atiende_clientes: true, porcentaje: 40 });
+      assert.equal((await login(usuario)).estado, 401, 'pendiente de pago: no inicia sesión');
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'emprendedor', 'el nivel sube solo al aprobarse el pago');
+
+      await pagarCargoPendiente(ctx, negocio.token, r);
+      const entra = await login(usuario);
+      assert.equal(entra.estado, 200, entra.texto);
+      assert.deepEqual([entra.json.barbero.rol, entra.json.barbero.porcentajeGanancia], ['admin', 40]);
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'equipo');
+    });
+
+    test('con el plan pagado: si se cancela la invitación no queda nada activo', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      await pagarPlan(negocio, 'mensual', 20, 1);
+      const usuario = `rc.cancelado.${contador}`;
+      const r = await segundoAdmin(negocio, usuario);
+      assert.equal(r.json.estado, 'pendiente_pago', r.texto);
+      const cancelar = await pedir(ctx, `/api/v1/equipo/${r.json.id}/invitacion`, { method: 'DELETE', token: negocio.token });
+      assert.equal(cancelar.estado, 200, cancelar.texto);
+      assert.equal((await fila(r.json.id)).activo, false);
+      assert.equal((await login(usuario)).estado, 401);
+      const equipo = await pedir(ctx, '/api/v1/equipo', { token: negocio.token });
+      assert.ok(!equipo.json.some((m: { id: string }) => m.id === r.json.id));
+      const f = await funciones(negocio);
+      assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [1, 'emprendedor']);
+    });
+
+    test('un administrador que no atiende no suma profesionales: con 1 profesional sigue en 403', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      const r = await agregar(negocio, { rol: 'admin', atiendeClientes: false });
+      assert.equal(r.estado, 403);
+      assert.equal(r.json.codigo, 'funcion_no_incluida');
+      assert.equal(r.json.funcion, 'roles');
+      const conComision = await agregar(negocio, { rol: 'admin', atiendeClientes: false, porcentajeGanancia: 40 });
+      assert.equal(conComision.estado, 403);
+    });
+
+    test('dos altas a la vez del 2.º profesional con rol y comisión: las dos pasan y el nivel queda bien', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      const [a, b] = await Promise.all([segundoAdmin(negocio, `rc.par.a.${contador}`), segundoAdmin(negocio, `rc.par.b.${contador}`)]);
+      assert.deepEqual([a.estado, b.estado], [201, 201], `${a.texto} ${b.texto}`);
+      const f = await funciones(negocio);
+      assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [3, 'equipo']);
+    });
+
+    test('la regla se revisa con la empresa bloqueada: un cambio que llega antes baja el nivel y el alta responde 403', async () => {
+      // Negocio con 2 profesionales (Equipo). Otra transacción bloquea la empresa y deja a uno inactivo sin
+      // recalcular el nivel guardado; el alta de un administrador que no atiende espera ese bloqueo y debe ver 1
+      // profesional (Emprendedor), no el nivel "Equipo" que quedó guardado.
+      const negocio = await registrar();
+      const [, segundoId] = await agregarVarios(negocio, 2);
+      const otra = await ctx.pool.connect();
+      try {
+        await otra.query('BEGIN');
+        await otra.query('SELECT id FROM empresas WHERE id = $1 FOR UPDATE', [negocio.id]);
+        const alta = agregar(negocio, { rol: 'admin', atiendeClientes: false });
+        const limite = Date.now() + 15000;
+        for (;;) {
+          const { rows } = await otra.query(
+            `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+          );
+          if (rows[0].n > 0) break;
+          assert.ok(Date.now() < limite, 'el alta nunca llegó a esperar el bloqueo de la empresa');
+          await new Promise((listo) => setTimeout(listo, 25));
+        }
+        await otra.query('UPDATE barberos SET activo = false WHERE id = $1', [segundoId]);
+        await otra.query('COMMIT');
+        const r = await alta;
+        assert.equal(r.estado, 403, r.texto);
+        assert.equal(r.json.funcion, 'roles');
+      } finally {
+        // Si la prueba falló antes del COMMIT, suelta el bloqueo (después del COMMIT no hace nada)
+        await otra.query('ROLLBACK').catch(() => undefined);
+        otra.release();
+      }
+    });
   });
 });

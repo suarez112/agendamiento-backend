@@ -65,11 +65,13 @@ export const crearRutasEquipo = (
 ) => {
   const rutas = Router();
 
-  // Roles (administrador) y comisiones dependen del plan (src/config/funciones.ts)
+  const conPorcentaje = (body: unknown) => (body as { porcentajeGanancia?: unknown } | undefined)?.porcentajeGanancia !== undefined;
+
+  // Edición: roles (administrador) y comisiones dependen del nivel actual del negocio (src/config/funciones.ts).
+  // El alta los valida contra el nivel resultante, dentro de equipo.crear.
   const validarPlan = async (empresaId: string, body: unknown, esAdmin: boolean | undefined) => {
     if (esAdmin === true && !(await funciones.incluida(empresaId, 'roles'))) throw funcionNoIncluida('roles');
-    const conPorcentaje = (body as { porcentajeGanancia?: unknown } | undefined)?.porcentajeGanancia !== undefined;
-    if (conPorcentaje && !(await funciones.incluida(empresaId, 'comisiones'))) throw funcionNoIncluida('comisiones');
+    if (conPorcentaje(body) && !(await funciones.incluida(empresaId, 'comisiones'))) throw funcionNoIncluida('comisiones');
   };
 
   // "Yo también atiendo clientes": solo la cuenta de administración (la de correo)
@@ -88,8 +90,7 @@ export const crearRutasEquipo = (
 
   rutas.post('/', ...permisos.admin, async (req, res) => {
     const datos = parsear(esquemaMiembro, req.body);
-    await validarPlan(sesionDe(res).empresaId, req.body, datos.esAdmin);
-    res.status(201).json(await equipo.crear(sesionDe(res).empresaId, datos, urlBase(req)));
+    res.status(201).json(await equipo.crear(sesionDe(res).empresaId, datos, urlBase(req), { eligioComision: conPorcentaje(req.body) }));
   });
 
   rutas.patch('/:id', ...permisos.admin, async (req, res) => {

@@ -8,9 +8,12 @@ import {
   cargoAlAgregar,
   contarEquipoCobrable,
   MENSAJE_SOLO_ADMIN_SIN_ATENDER,
+  nivelAlAgregar,
   reajustarCobro,
   validarTopes,
 } from '../empresas/cobro.js';
+import { incluyeFuncion } from '../../config/funciones.js';
+import { funcionNoIncluida } from '../planes/funciones.js';
 import type { ServicioTokens } from '../auth/tokens.js';
 import { type AlmacenFotos, urlFoto } from '../empresas/fotos.js';
 import * as repositorio from './equipo.repositorio.js';
@@ -144,16 +147,21 @@ export const crearServicioEquipo = ({
   // Si agregarlo genera un cargo proporcional (plan pagado y vigente, sin puesto pagado libre), el profesional queda
   // PENDIENTE DE PAGO (inactivo) y se crea la orden de la pasarela por ese cargo: se activa solo cuando la pasarela
   // aprueba el pago. Sin cargo (prueba, vencido o puesto ya pagado) queda activo de inmediato, como siempre.
-  async crear(empresaId: string, { clave, ...datos }: DatosMiembro, urlBase: string) {
+  // Rol administrador y comisión (si se envió "porcentajeGanancia": eligioComision) se validan contra el nivel
+  // RESULTANTE: el que tendría el negocio con esta persona (nivelAlAgregar). Va dentro de la transacción, con la
+  // empresa bloqueada, para que dos altas a la vez no se salten la regla.
+  async crear(empresaId: string, { clave, ...datos }: DatosMiembro, urlBase: string, { eligioComision = false } = {}) {
     if (!datos.esAdmin && !datos.atiendeClientes) throw errores.solicitudInvalida(MENSAJE_SOLO_ADMIN_SIN_ATENDER);
     const passwordHash = await cifrarContrasena(clave);
     const { miembro, pago } = await enTransaccion(pool, async (tx) => {
       if (!(await repositorio.bloquearLimiteEquipo(tx, empresaId))) throw errores.noEncontrado('Establecimiento no encontrado');
-      await validarTopes(
-        tx,
-        await contarEquipoCobrable(tx, empresaId),
-        datos.atiendeClientes ? { cobrados: 1 } : { adminsSinAtender: 1 },
-      );
+      const conteo = await contarEquipoCobrable(tx, empresaId);
+      if (datos.esAdmin || eligioComision) {
+        const nivel = await nivelAlAgregar(tx, empresaId, conteo, datos.atiendeClientes);
+        if (datos.esAdmin && !incluyeFuncion(nivel.id, 'roles')) throw funcionNoIncluida('roles');
+        if (eligioComision && !incluyeFuncion(nivel.id, 'comisiones')) throw funcionNoIncluida('comisiones');
+      }
+      await validarTopes(tx, conteo, datos.atiendeClientes ? { cobrados: 1 } : { adminsSinAtender: 1 });
       const id = randomUUID();
       const nuevo = { ...datos, id, empresaId, especialidad: datos.especialidad ?? null, passwordHash };
       const cargo = datos.atiendeClientes ? await cargoAlAgregar(tx, empresaId) : null;
