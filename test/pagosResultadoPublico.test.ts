@@ -36,7 +36,7 @@ describe('resultado público del pago', () => {
     const { referencia } = await nuevaOrden(ctx);
     const r = await estado(ctx, referencia);
     assert.equal(r.estado, 200);
-    assert.deepEqual(r.json, { estado: 'pendiente' });
+    assert.deepEqual(r.json, { estado: 'pendiente', tipo: 'plan' });
   });
 
   test('aprobado: confirma con la pasarela, activa el plan y responde solo estado, nivel y vencimiento', async () => {
@@ -44,8 +44,9 @@ describe('resultado público del pago', () => {
     await decidir(ctx, urlPago, 'aprobar');
     const r = await estado(ctx, referencia, `sim_${referencia}`);
     assert.equal(r.estado, 200);
-    assert.deepEqual(Object.keys(r.json).sort(), ['estado', 'nivel', 'vencimiento']);
+    assert.deepEqual(Object.keys(r.json).sort(), ['estado', 'nivel', 'tipo', 'vencimiento']);
     assert.equal(r.json.estado, 'aprobado');
+    assert.equal(r.json.tipo, 'plan');
     assert.deepEqual(r.json.nivel, { id: 'equipo', nombre: 'Equipo' });
     assert.match(r.json.vencimiento, /^\d{4}-\d{2}-\d{2}$/);
     const [o] = (await ctx.pool.query('SELECT estado, activada_en FROM ordenes_pago WHERE referencia = $1', [referencia])).rows;
@@ -62,7 +63,7 @@ describe('resultado público del pago', () => {
     await decidir(ctx, urlPago, 'rechazar');
     const r = await estado(ctx, referencia, `sim_${referencia}`);
     assert.equal(r.estado, 200);
-    assert.deepEqual(r.json, { estado: 'rechazado' });
+    assert.deepEqual(r.json, { estado: 'rechazado', tipo: 'plan' });
   });
 
   test('una referencia que no existe responde 404', async () => {

@@ -110,6 +110,30 @@ export const hayCitaEnHorario = async (
     )
   ).rowCount! > 0;
 
+// Citas (no canceladas) y bloqueos del profesional del negocio en el día de un bloqueo nuevo, en minutos desde la
+// medianoche, para aceptar horas pegadas a ellos. Con fecha: las citas de esa fecha y los bloqueos semanales de ese
+// día de la semana y los de esa fecha (lo mismo que mira la reserva). Semanal: solo los bloqueos semanales de ese día.
+// Filtra por negocio: un profesional de otro negocio no deja ver nada.
+export const tramosDelDia = async (
+  db: Consultable,
+  empresaId: string,
+  p: { barberoId: string; diaSemana: number | null; fecha: string | null },
+) =>
+  (
+    await db.query<{ inicio: number; fin: number }>(
+      `SELECT (EXTRACT(EPOCH FROM c.hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM c.hora_fin) / 60)::int AS fin
+       FROM citas c JOIN barberos b ON b.id = c.barbero_id AND b.empresa_id = $1
+       WHERE c.barbero_id = $2 AND $4::date IS NOT NULL AND c.fecha = $4::date AND c.estado <> 'CANCELADA'
+       UNION ALL
+       SELECT (EXTRACT(EPOCH FROM k.hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM k.hora_fin) / 60)::int
+       FROM bloqueos k JOIN barberos b ON b.id = k.barbero_id AND b.empresa_id = $1
+       WHERE k.barbero_id = $2
+         AND ((k.es_repetitivo AND k.dia_semana = COALESCE($3::int, EXTRACT(DOW FROM $4::date)::int))
+              OR ($4::date IS NOT NULL AND k.fecha_especifica = $4::date))`,
+      [empresaId, p.barberoId, p.diaSemana, p.fecha],
+    )
+  ).rows;
+
 export const intervaloDelNegocio = async (db: Consultable, empresaId: string) =>
   (await db.query<{ intervalo_minutos: number }>('SELECT intervalo_minutos FROM empresas WHERE id = $1', [empresaId]))
     .rows[0]?.intervalo_minutos ?? 30;

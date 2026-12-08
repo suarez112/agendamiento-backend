@@ -16,6 +16,9 @@ export const crearPermisos = (guardias: Guardias, suscripcion: GuardiaSuscripcio
     guardias.requerirAdmin(SOLO_ADMIN),
     suscripcion.requerirSuscripcionVigente,
   ] as RequestHandler[],
+  // Solo administradores, aunque la suscripción esté vencida: para lo que nunca debe quedar atascado (por ejemplo,
+  // cancelar la invitación de un profesional pendiente de pago)
+  adminAunVencida: [guardias.requerirSesion, guardias.requerirAdmin(SOLO_ADMIN)] as RequestHandler[],
 });
 
 export type Permisos = ReturnType<typeof crearPermisos>;

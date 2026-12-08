@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import {
   buscarPlan,
-  COBRO,
   comisionPasarela,
   planParaPersonas,
   precioAnualDe,
@@ -10,7 +9,8 @@ import {
   precioPara,
   precioPuesto,
 } from '../src/config/planes.js';
-import { type Contexto, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { type Contexto, crearSuperadmin, iniciar, pagarCargoPendiente, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 const MAXIMO_PROFESIONALES = `Un negocio puede tener hasta 10 profesionales que atienden clientes. Para agregar a alguien más, quita primero a quien ya no trabaje en el negocio.`;
 const MAXIMO_ADMINS = 'Solo puedes tener hasta 2 administradores que no atienden clientes.';
@@ -18,21 +18,21 @@ const MAXIMO_ADMINS = 'Solo puedes tener hasta 2 administradores que no atienden
 // Precios y niveles (funciones puras)
 describe('precios por profesional y niveles', () => {
   test('el primer profesional cuesta $35.000 y cada adicional $25.000; un negocio paga como mínimo uno', () => {
-    assert.equal(precioMensualPara(0), 35000);
-    assert.equal(precioMensualPara(1), 35000);
-    assert.equal(precioMensualPara(2), 60000);
-    assert.equal(precioMensualPara(5), 35000 + 4 * 25000);
-    assert.equal(precioMensualPara(10), 35000 + 9 * 25000);
-    assert.equal(precioPuesto(1, 'mensual'), COBRO.precioPrimerProfesional);
-    assert.equal(precioPuesto(7, 'mensual'), COBRO.precioProfesionalAdicional);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 0), 35000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 1), 35000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 2), 60000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 5), 35000 + 4 * 25000);
+    assert.equal(precioMensualPara(TARIFA_INICIAL, 10), 35000 + 9 * 25000);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 1, 'mensual'), TARIFA_INICIAL.precioPrimerProfesional);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 7, 'mensual'), TARIFA_INICIAL.precioProfesionalAdicional);
   });
 
   test('el precio anual es el mensual por 12 con 10 % de descuento', () => {
-    assert.equal(precioAnualDe(35000), 378000);
-    assert.equal(precioPara(1, 'anual'), 378000);
-    assert.equal(precioPara(2, 'anual'), 648000);
-    assert.equal(precioPuesto(2, 'anual'), 270000);
-    for (let n = 1; n <= 10; n++) assert.equal(precioPara(n, 'anual'), Math.round(precioMensualPara(n) * 12 * 0.9));
+    assert.equal(precioAnualDe(TARIFA_INICIAL, 35000), 378000);
+    assert.equal(precioPara(TARIFA_INICIAL, 1, 'anual'), 378000);
+    assert.equal(precioPara(TARIFA_INICIAL, 2, 'anual'), 648000);
+    assert.equal(precioPuesto(TARIFA_INICIAL, 2, 'anual'), 270000);
+    for (let n = 1; n <= 10; n++) assert.equal(precioPara(TARIFA_INICIAL, n, 'anual'), Math.round(precioMensualPara(TARIFA_INICIAL, n) * 12 * 0.9));
   });
 
   test('los niveles salen solos: 1 Emprendedor, 2 a 5 Equipo, 6 a 10 Pro', () => {
@@ -53,7 +53,8 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
   let contador = 0;
 
   before(async () => {
-    ctx = await iniciar();
+    // Agregar un profesional con cargo lo deja pendiente de pago: se paga con el proveedor simulado
+    ctx = await iniciar({ entorno: { URL_PAGOS: 'https://app.agendaya.test/pagos', PROVEEDOR_PAGO: 'simulado' } });
     tokenSuperadmin = await crearSuperadmin(ctx);
   });
   after(() => ctx.cerrar());
@@ -77,6 +78,8 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     for (let i = 0; i < cuantos; i++) {
       const r = await agregar(negocio);
       assert.equal(r.estado, 201, r.texto);
+      // Si genera cargo queda pendiente de pago: se paga (pasarela simulada) y el cargo queda pagado
+      await pagarCargoPendiente(ctx, negocio.token, r);
       ids.push(r.json.id);
     }
     return ids;
@@ -120,7 +123,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
         assert.equal(f.plan.id, esperado[n]);
         assert.equal((await nivelEnBase(negocio)).plan_equipo, esperado[n]);
       }
-      assert.equal(f.precio.mensual, precioMensualPara(n));
+      assert.equal(f.precio.mensual, precioMensualPara(TARIFA_INICIAL, n));
     }
     // El 11.º no cabe
     const onceavo = await agregar(negocio);
@@ -160,16 +163,24 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.deepEqual(sinOcupacion.json.planRequerido, { id: 'equipo', nombre: 'Equipo' });
     assert.equal((await rentables()).json.planRequerido.id, 'pro');
     assert.equal((await mejores()).json.funcion, 'reportes_avanzados');
+    // Un administrador que no atiende no suma profesionales: el nivel sigue en Emprendedor
     const rol = await agregar(negocio, { rol: 'admin' });
     assert.equal(rol.estado, 403);
     assert.equal(rol.json.funcion, 'roles');
+    // El 1.er profesional deja el negocio en Emprendedor: sin comisiones
     const comision = await agregar(negocio, { porcentajeGanancia: 40 });
+    assert.equal(comision.estado, 403);
     assert.equal(comision.json.funcion, 'comisiones');
     const incluidas = (await funciones(negocio)).funciones.filter((f: { incluida: boolean }) => f.incluida).map((f: { id: string }) => f.id);
     assert.ok(!incluidas.includes('roles') && !incluidas.includes('ocupacion_profesional'));
 
+    // El 2.º profesional que atiende lleva el negocio a Equipo: ya puede llevar comisión (nivel resultante)
+    await agregarVarios(negocio, 1);
+    const segundo = await agregar(negocio, { porcentajeGanancia: 40 });
+    assert.equal(segundo.estado, 201, segundo.texto);
+    assert.equal(segundo.json.porcentajeGanancia, 40);
+
     // Equipo (2 a 5): ocupación y roles sí; servicios rentables todavía no
-    await agregarVarios(negocio, 2);
     assert.equal((await funciones(negocio)).nivel.id, 'equipo');
     assert.equal((await ocupacion()).estado, 200);
     assert.equal((await rentables()).estado, 403);
@@ -206,7 +217,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     const [nuevo] = await agregarVarios(negocio, 1);
 
     const dias = await diasDelPeriodo(negocio);
-    const esperado = Math.max(COBRO.cargoProporcionalMinimo, Math.round((precioPuesto(2, 'mensual') * 15) / dias));
+    const esperado = Math.max(TARIFA_INICIAL.cargoProporcionalMinimo, Math.round((precioPuesto(TARIFA_INICIAL, 2, 'mensual') * 15) / dias));
     const [cargo, ...resto] = await cargos(negocio);
     assert.equal(resto.length, 0);
     assert.equal(Number(cargo.monto), esperado);
@@ -224,17 +235,19 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
       },
       {
         tipo: 'profesional_adicional',
-        estado: 'pendiente',
+        estado: 'pagado',
         periodo: 'mensual',
         moneda: 'COP',
         dias_restantes: 15,
         dias_periodo: dias,
         barbero_id: nuevo,
         empresa_codigo: negocio.codigo,
-        pagado_en: null,
+        pagado_en: cargo.pagado_en,
       },
     );
-    assert.equal(cargo.concepto, `Profesional 2 del plan mensual: 15 de ${dias} días`);
+    assert.ok(cargo.pagado_en, 'se cobra por adelantado con la pasarela');
+    assert.equal(cargo.pagado_por, 'pasarela');
+    assert.equal(cargo.concepto, `Profesional 2 del plan mensual: 15 de ${dias} días (pago en línea)`);
     assert.equal((await nivelEnBase(negocio)).profesionales_pagados, 2, 'lo pagado ahora cubre a los dos');
   });
 
@@ -243,7 +256,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     await agregarVarios(mensual, 1);
     await pagarPlan(mensual, 'mensual', 1, 1);
     await agregarVarios(mensual, 1);
-    assert.equal(Number((await cargos(mensual))[0].monto), COBRO.cargoProporcionalMinimo, 'queda un día: se cobra el mínimo');
+    assert.equal(Number((await cargos(mensual))[0].monto), TARIFA_INICIAL.cargoProporcionalMinimo, 'queda un día: se cobra el mínimo');
 
     const anual = await registrar();
     await agregarVarios(anual, 1);
@@ -255,9 +268,9 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(filas.length, 2, 'un cargo por cada profesional de más');
     assert.deepEqual(
       filas.map((c) => Number(c.monto)),
-      [2, 3].map((k) => Math.max(COBRO.cargoProporcionalMinimo, Math.round((precioPuesto(k, 'anual') * 100) / dias))),
+      [2, 3].map((k) => Math.max(TARIFA_INICIAL.cargoProporcionalMinimo, Math.round((precioPuesto(TARIFA_INICIAL, k, 'anual') * 100) / dias))),
     );
-    assert.deepEqual(filas.map((c) => c.concepto), [`Profesional 2 del plan anual: 100 de ${dias} días`, `Profesional 3 del plan anual: 100 de ${dias} días`]);
+    assert.deepEqual(filas.map((c) => c.concepto), [2, 3].map((k) => `Profesional ${k} del plan anual: 100 de ${dias} días (pago en línea)`));
     assert.equal((await nivelEnBase(anual)).profesionales_pagados, 3);
   });
 
@@ -285,7 +298,7 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.deepEqual(await cargos(negocio), [], 'los administradores que no atienden no generan cargos');
     const f = await funciones(negocio);
     assert.deepEqual([f.profesionales.cobrados, f.profesionales.adminsSinAtender], [2, 2]);
-    assert.equal(f.precio.mensual, precioMensualPara(2));
+    assert.equal(f.precio.mensual, precioMensualPara(TARIFA_INICIAL, 2));
 
     const tercero = await agregar(negocio, { rol: 'admin', atiendeClientes: false });
     assert.equal(tercero.estado, 409);
@@ -301,9 +314,14 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     await pagarPlan(negocio, 'mensual', 15, 1);
     const activar = await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } });
     assert.equal(activar.estado, 200, activar.texto);
+    // Ocupa un puesto más: la atención queda pendiente de pago y no se cobra hasta que la pasarela lo aprueba
+    assert.equal(activar.json.perfil.estado, 'atencion_pendiente_pago');
+    assert.equal((await funciones(negocio)).profesionales.cobrados, 1);
+    assert.equal((await cargos(negocio)).length, 0, 'ya no queda un cargo pendiente perdonable');
+    await pagarCargoPendiente(ctx, negocio.token, activar);
     const f = await funciones(negocio);
     assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [2, 'equipo']);
-    assert.equal((await cargos(negocio)).length, 1, 'la administradora que atiende ocupa un puesto más: cargo proporcional');
+    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pagado', 'pasarela']]);
 
     const desactivar = await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: false } });
     assert.equal(desactivar.estado, 200);
@@ -314,8 +332,17 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     const negocio = await registrar();
     await agregarVarios(negocio, 1);
     await pagarPlan(negocio, 'mensual', 15, 1);
-    await agregarVarios(negocio, 2);
-    assert.equal((await cargos(negocio)).filter((c) => c.estado === 'pendiente').length, 2);
+    // Un cargo pendiente de antes (como los que creaba "Yo también atiendo" antes de la migración 042) se perdona al
+    // activar el plan; el profesional nuevo se cobra por adelantado con la pasarela
+    await ctx.pool.query(
+      `INSERT INTO cargos (empresa_id, empresa_codigo, empresa_nombre, concepto, periodo, dias_restantes, dias_periodo, monto, fecha)
+       SELECT id, codigo_acceso, nombre, 'Cargo de antes', 'mensual', 15, 30, 12500, CURRENT_DATE FROM empresas WHERE id = $1`,
+      [negocio.id],
+    );
+    assert.equal((await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } })).json.perfil.estado, 'atencion_pendiente_pago');
+    await pagarCargoPendiente(ctx, negocio.token, await pedir(ctx, '/api/v1/equipo/yo-atiendo', { method: 'PUT', token: negocio.token, body: { atiende: true } }));
+    await agregarVarios(negocio, 1);
+    assert.deepEqual((await cargos(negocio)).map((c) => [c.estado, c.pagado_por]), [['pendiente', null], ['pagado', 'pasarela'], ['pagado', 'pasarela']]);
 
     const activar = await pedir(ctx, `/api/v1/superadmin/negocios/${negocio.id}/plan`, {
       method: 'POST',
@@ -325,12 +352,12 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(activar.estado, 200, activar.texto);
     assert.deepEqual(
       (await cargos(negocio)).map((c) => [c.estado, c.pagado_por]),
-      [['pagado', 'activacion'], ['pagado', 'activacion']],
+      [['pagado', 'activacion'], ['pagado', 'pasarela'], ['pagado', 'pasarela']],
     );
     const historial = await ctx.pool.query('SELECT plan_equipo, periodo, precio::int AS precio, profesionales, origen FROM activaciones_plan WHERE empresa_id = $1', [negocio.id]);
-    assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(3, 'mensual'), profesionales: 3, origen: 'panel' }]);
+    assert.deepEqual(historial.rows, [{ plan_equipo: 'equipo', periodo: 'mensual', precio: precioPara(TARIFA_INICIAL, 3, 'mensual'), profesionales: 3, origen: 'panel' }]);
     const suscripcion = await pedir(ctx, '/api/v1/admin/empresa/suscripcion', { token: negocio.token });
-    assert.equal(suscripcion.json.precioPeriodo, precioPara(3, 'mensual'));
+    assert.equal(suscripcion.json.precioPeriodo, precioPara(TARIFA_INICIAL, 3, 'mensual'));
     assert.deepEqual([suscripcion.json.profesionalesCobrados, suscripcion.json.profesionalesPagados], [3, 3]);
   });
 
@@ -349,5 +376,115 @@ describe('niveles, funciones y cargos proporcionales (API)', () => {
     assert.equal(suscripcion.json.plan, 'mensual');
     assert.equal(suscripcion.json.fechaFin, rows[0].fin);
     assert.equal(suscripcion.json.diasPruebaSumados, rows[0].dias);
+  });
+
+  // Rol y comisión al crear: se validan contra el nivel RESULTANTE (el que tendría el negocio con la persona nueva)
+  describe('rol y comisión al crear un integrante (nivel resultante)', () => {
+    const CLAVE = 'Clave-segura-1';
+    const login = (usuario: string) => pedir(ctx, '/api/v1/auth/login', { method: 'POST', body: { usuario, clave: CLAVE } });
+    const segundoAdmin = (negocio: Negocio, usuario: string) =>
+      agregar(negocio, { usuario, rol: 'admin', atiendeClientes: true, porcentajeGanancia: 40 });
+    const fila = async (id: string) =>
+      (await ctx.pool.query('SELECT activo, es_admin, atiende_clientes, porcentaje_ganancia::float AS porcentaje FROM barberos WHERE id = $1', [id]))
+        .rows[0];
+
+    test('en la prueba: el 2.º profesional puede ser administrador con 40 % y queda activo', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'emprendedor');
+      const r = await segundoAdmin(negocio, `rc.prueba.${contador}`);
+      assert.equal(r.estado, 201, r.texto);
+      assert.deepEqual([r.json.rol, r.json.atiendeClientes, r.json.porcentajeGanancia, r.json.estado], ['admin', true, 40, 'activo']);
+      assert.deepEqual(await fila(r.json.id), { activo: true, es_admin: true, atiende_clientes: true, porcentaje: 40 });
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'equipo');
+    });
+
+    test('con el plan pagado: queda pendiente sin iniciar sesión y, al aprobarse el pago, entra como administrador con su 40 %', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      await pagarPlan(negocio, 'mensual', 20, 1);
+      const usuario = `rc.pagado.${contador}`;
+      const r = await segundoAdmin(negocio, usuario);
+      assert.equal(r.estado, 201, r.texto);
+      assert.equal(r.json.estado, 'pendiente_pago');
+      assert.deepEqual(await fila(r.json.id), { activo: false, es_admin: true, atiende_clientes: true, porcentaje: 40 });
+      assert.equal((await login(usuario)).estado, 401, 'pendiente de pago: no inicia sesión');
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'emprendedor', 'el nivel sube solo al aprobarse el pago');
+
+      await pagarCargoPendiente(ctx, negocio.token, r);
+      const entra = await login(usuario);
+      assert.equal(entra.estado, 200, entra.texto);
+      assert.deepEqual([entra.json.barbero.rol, entra.json.barbero.porcentajeGanancia], ['admin', 40]);
+      assert.equal((await nivelEnBase(negocio)).plan_equipo, 'equipo');
+    });
+
+    test('con el plan pagado: si se cancela la invitación no queda nada activo', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      await pagarPlan(negocio, 'mensual', 20, 1);
+      const usuario = `rc.cancelado.${contador}`;
+      const r = await segundoAdmin(negocio, usuario);
+      assert.equal(r.json.estado, 'pendiente_pago', r.texto);
+      const cancelar = await pedir(ctx, `/api/v1/equipo/${r.json.id}/invitacion`, { method: 'DELETE', token: negocio.token });
+      assert.equal(cancelar.estado, 200, cancelar.texto);
+      assert.equal((await fila(r.json.id)).activo, false);
+      assert.equal((await login(usuario)).estado, 401);
+      const equipo = await pedir(ctx, '/api/v1/equipo', { token: negocio.token });
+      assert.ok(!equipo.json.some((m: { id: string }) => m.id === r.json.id));
+      const f = await funciones(negocio);
+      assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [1, 'emprendedor']);
+    });
+
+    test('un administrador que no atiende no suma profesionales: con 1 profesional sigue en 403', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      const r = await agregar(negocio, { rol: 'admin', atiendeClientes: false });
+      assert.equal(r.estado, 403);
+      assert.equal(r.json.codigo, 'funcion_no_incluida');
+      assert.equal(r.json.funcion, 'roles');
+      const conComision = await agregar(negocio, { rol: 'admin', atiendeClientes: false, porcentajeGanancia: 40 });
+      assert.equal(conComision.estado, 403);
+    });
+
+    test('dos altas a la vez del 2.º profesional con rol y comisión: las dos pasan y el nivel queda bien', async () => {
+      const negocio = await registrar();
+      await agregarVarios(negocio, 1);
+      const [a, b] = await Promise.all([segundoAdmin(negocio, `rc.par.a.${contador}`), segundoAdmin(negocio, `rc.par.b.${contador}`)]);
+      assert.deepEqual([a.estado, b.estado], [201, 201], `${a.texto} ${b.texto}`);
+      const f = await funciones(negocio);
+      assert.deepEqual([f.profesionales.cobrados, f.nivel.id], [3, 'equipo']);
+    });
+
+    test('la regla se revisa con la empresa bloqueada: un cambio que llega antes baja el nivel y el alta responde 403', async () => {
+      // Negocio con 2 profesionales (Equipo). Otra transacción bloquea la empresa y deja a uno inactivo sin
+      // recalcular el nivel guardado; el alta de un administrador que no atiende espera ese bloqueo y debe ver 1
+      // profesional (Emprendedor), no el nivel "Equipo" que quedó guardado.
+      const negocio = await registrar();
+      const [, segundoId] = await agregarVarios(negocio, 2);
+      const otra = await ctx.pool.connect();
+      try {
+        await otra.query('BEGIN');
+        await otra.query('SELECT id FROM empresas WHERE id = $1 FOR UPDATE', [negocio.id]);
+        const alta = agregar(negocio, { rol: 'admin', atiendeClientes: false });
+        const limite = Date.now() + 15000;
+        for (;;) {
+          const { rows } = await otra.query(
+            `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+          );
+          if (rows[0].n > 0) break;
+          assert.ok(Date.now() < limite, 'el alta nunca llegó a esperar el bloqueo de la empresa');
+          await new Promise((listo) => setTimeout(listo, 25));
+        }
+        await otra.query('UPDATE barberos SET activo = false WHERE id = $1', [segundoId]);
+        await otra.query('COMMIT');
+        const r = await alta;
+        assert.equal(r.estado, 403, r.texto);
+        assert.equal(r.json.funcion, 'roles');
+      } finally {
+        // Si la prueba falló antes del COMMIT, suelta el bloqueo (después del COMMIT no hace nada)
+        await otra.query('ROLLBACK').catch(() => undefined);
+        otra.release();
+      }
+    });
   });
 });

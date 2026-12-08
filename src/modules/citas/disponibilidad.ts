@@ -45,7 +45,7 @@ type Entrada = {
 // 1. Siempre se ofrecen las horas "pegadas" (si el servicio cabe completo): el inicio de
 //    cada espacio libre (apertura o fin de una cita o bloqueo) y la hora en que el
 //    servicio termina justo cuando empieza lo siguiente (otra cita, un bloqueo o el cierre).
-// 2. En el resto del espacio libre se ofrecen las horas del intervalo, salvo las que
+// 2. En el resto del espacio libre se ofrecen las horas del intervalo (contadas desde la apertura), salvo las que
 //    dejarían, antes o después del servicio, un hueco menor que el servicio más corto
 //    (salvo en el panel del negocio, que las muestra todas).
 export const calcularHoras = (e: Entrada): HoraDisponible[] => {
@@ -57,7 +57,9 @@ export const calcularHoras = (e: Entrada): HoraDisponible[] => {
     if (ultimo < desde) continue;
     agregar(desde, true);
     agregar(ultimo, true);
-    const primeraDelIntervalo = Math.ceil(desde / e.intervalo) * e.intervalo;
+    // La malla del intervalo cuenta desde la apertura del día (apertura 9:00 y 40 min: 9:00, 9:40, 10:20…), no desde
+    // la medianoche. Con una apertura múltiplo del intervalo (8:00 con 30 min) da las mismas horas que la medianoche.
+    const primeraDelIntervalo = e.apertura + Math.ceil((desde - e.apertura) / e.intervalo) * e.intervalo;
     for (let inicio = primeraDelIntervalo; inicio <= ultimo; inicio += e.intervalo) {
       const huecoAntes = inicio - desde;
       const huecoDespues = ultimo - inicio;
@@ -72,4 +74,20 @@ export const calcularHoras = (e: Entrada): HoraDisponible[] => {
     .filter(([inicio]) => inicio >= (e.desde ?? 0))
     .sort(([a], [b]) => a - b)
     .map(([inicio, pegada]) => ({ inicio, pegada }));
+};
+
+// ¿Puede un bloqueo (de unas horas, no de día completo) empezar en "inicio" y terminar en "fin"? Debe usar las mismas
+// horas que ofrece la reserva: la malla del intervalo contada desde la apertura del día (apertura 9:00 y 40 min: 9:00,
+// 9:40, 10:20…) o una hora pegada, sin hueco: el inicio puede ser el fin de una cita o bloqueo de ese día y el fin,
+// el cierre o el inicio de una cita o bloqueo. Con una apertura múltiplo del intervalo, la malla es la misma de
+// antes (alineada al reloj). No revisa que quede dentro del horario ni que no choque: eso se valida aparte.
+export const bloqueoSigueLasHoras = (
+  e: { apertura: number; cierre: number; intervalo: number; ocupados: Tramo[] },
+  inicio: number,
+  fin: number,
+) => {
+  const enMalla = (m: number) => m >= e.apertura && (m - e.apertura) % e.intervalo === 0;
+  const inicioValido = enMalla(inicio) || e.ocupados.some((t) => t.fin === inicio);
+  const finValido = enMalla(fin) || fin === e.cierre || e.ocupados.some((t) => t.inicio === fin);
+  return inicioValido && finValido;
 };

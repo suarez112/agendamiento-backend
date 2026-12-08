@@ -1,14 +1,18 @@
 import { type RequestHandler, Router } from 'express';
 import { z } from 'zod';
 import { errores } from '../../shared/errores.js';
-import { esquemaId, fecha, obligatorio, texto } from '../../shared/http/esquemas.js';
+import { esquemaId, fecha, obligatorio, precio, texto } from '../../shared/http/esquemas.js';
 import { ipDe } from '../../shared/http/ip.js';
 import type { Limitadores } from '../../shared/http/limitadores.js';
 import { parsear } from '../../shared/http/validacion.js';
 import { tokenDe } from '../auth/guardias.js';
+import { METODOS_PAGO_MANUAL } from '../empresas/activacion.js';
 import type { ServicioCategorias } from '../categorias/categorias.servicio.js';
+import { esquemaCrearTarifa, type ServicioTarifas } from '../tarifas/tarifas.js';
+import { NIVELES, ORDENES, type Orden } from '../uso/uso.repositorio.js';
+import type { ServicioUso } from '../uso/uso.servicio.js';
 import { ESTADOS_PQRS, TIPOS_PQRS } from '../pqrs/pqrs.repositorio.js';
-import { ESTADOS_NEGOCIO } from './superadmin.repositorio.js';
+import { ESTADOS_NEGOCIO, ESTADOS_PAGO } from './superadmin.repositorio.js';
 import type { ServicioSuperadmin, SesionSuperadmin } from './superadmin.servicio.js';
 
 const FALTAN_DATOS = 'Debes enviar tu correo, tu contraseña y el código de tu app autenticadora';
@@ -65,6 +69,27 @@ const esquemaListaActividad = esquemaPagina.extend({
   hasta: filtro(fecha('hasta')),
 });
 
+const MENSAJE_ESTADO_PAGO = `El estado debe ser uno de: ${ESTADOS_PAGO.join(', ')}`;
+const esquemaListaPagos = esquemaPagina.extend({
+  estado: filtro(z.enum(ESTADOS_PAGO, { error: MENSAJE_ESTADO_PAGO })),
+  negocio: filtro(z.string().trim().max(64, 'Identificador de negocio inválido')),
+  mes: filtro(z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'El mes debe tener el formato AAAA-MM, por ejemplo 2026-11')),
+});
+const esquemaReferenciaPago = z.object({
+  referencia: z.string({ error: 'Referencia inválida' }).trim().min(1, 'Referencia inválida').max(40, 'Referencia inválida'),
+});
+
+const MENSAJE_MES = 'El mes debe tener el formato AAAA-MM, por ejemplo 2026-11';
+const mesUso = (campo: string) => filtro(z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, campo === 'mes' ? MENSAJE_MES : `El campo "${campo}" debe tener el formato AAAA-MM, por ejemplo 2026-11`));
+const ORDENES_USO = Object.keys(ORDENES) as [Orden, ...Orden[]];
+const esquemaListaUso = esquemaPagina.extend({
+  mes: mesUso('mes'),
+  nivel: filtro(z.enum(NIVELES, { error: `El nivel debe ser uno de: ${NIVELES.join(', ')}` })),
+  estado: filtro(z.enum(ESTADOS_NEGOCIO, { error: MENSAJE_ESTADO_NEGOCIO })),
+  orden: filtro(z.enum(ORDENES_USO, { error: `El orden debe ser uno de: ${ORDENES_USO.join(', ')}` })).transform((o) => o ?? 'citas'),
+});
+const esquemaRangoUso = z.object({ desde: mesUso('desde'), hasta: mesUso('hasta') });
+
 const esquemaIdNegocio = esquemaId('Identificador de negocio inválido');
 const esquemaRadicado = z.object({
   radicado: z
@@ -82,13 +107,59 @@ const motivoOpcional = z
   .optional()
   .transform((m) => m || undefined);
 
-const esquemaPlan = z.object(
-  {
-    periodo: z.enum(['mensual', 'anual'], { error: 'El periodo debe ser "mensual" o "anual"' }),
-    motivo: motivoOpcional,
-  },
-  { error: 'Envía el periodo del plan ("mensual" o "anual")' },
-);
+const MENSAJE_METODO = 'El método de pago debe ser "transferencia", "efectivo" o "cortesia"';
+const MENSAJE_WOMPI =
+  'Los pagos con Wompi se registran solos cuando la pasarela los confirma. Aquí usa "transferencia", "efectivo" o "cortesia".';
+const MENSAJE_SIN_METODO = 'Envía el método de pago en "metodoPago" junto con el monto o la referencia del pago';
+const aCentavosDePeso = (pesos: number) => Math.round(pesos * 100);
+const MENSAJE_MONTO = 'Para una transferencia o un pago en efectivo, envía el monto cobrado en "monto" (mayor que 0)';
+const MAX_REFERENCIA = 100;
+
+// Referencia del pago: se quitan los caracteres de control o invisibles y los espacios repetidos. Vacía = sin referencia.
+const referenciaPago = z
+  .string({ error: 'La referencia del pago debe ser texto' })
+  .transform((r) => r.replace(/[\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim())
+  .refine((r) => r.length <= MAX_REFERENCIA, `La referencia del pago admite máximo ${MAX_REFERENCIA} caracteres`)
+  .optional()
+  .transform((r) => r || undefined);
+
+// Sin "metodoPago" es el comportamiento de antes (panel viejo): se activa al precio de lista con origen 'panel'.
+// Con "metodoPago" es un pago manual: transferencia o efectivo exigen el monto; la cortesía siempre queda en 0.
+const esquemaPlan = z
+  .object(
+    {
+      periodo: z.enum(['mensual', 'anual'], { error: 'El periodo debe ser "mensual" o "anual"' }),
+      motivo: motivoOpcional,
+      metodoPago: z
+        .string({ error: MENSAJE_METODO })
+        .trim()
+        .toLowerCase()
+        .refine((m) => m !== 'wompi', MENSAJE_WOMPI)
+        .pipe(z.enum(METODOS_PAGO_MANUAL, { error: MENSAJE_METODO }))
+        .optional(),
+      // Se valida aparte según el método (la cortesía lo ignora)
+      monto: z.unknown().optional(),
+      referenciaPago,
+    },
+    { error: 'Envía el periodo del plan ("mensual" o "anual")' },
+  )
+  .superRefine((d, ctx) => {
+    if (!d.metodoPago) {
+      if (d.monto !== undefined || d.referenciaPago !== undefined) ctx.addIssue({ code: 'custom', message: MENSAJE_SIN_METODO });
+      return;
+    }
+    if (d.metodoPago === 'cortesia') return;
+    const monto = precio('monto').safeParse(d.monto);
+    if (d.monto === undefined || d.monto === null) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
+    else if (!monto.success) ctx.addIssue({ code: 'custom', message: monto.error.issues[0].message });
+    // Mínimo un centavo (un monto positivo por debajo de eso se guardaría como 0)
+    else if (aCentavosDePeso(monto.data) < 1) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
+  })
+  .transform(({ monto, ...d }) => ({
+    ...d,
+    // La cortesía fuerza 0 aunque llegue otro monto. Al servicio llega el monto ya redondeado a centavos
+    montoCobrado: d.metodoPago === 'cortesia' ? 0 : d.metodoPago ? aCentavosDePeso(monto as number) / 100 : undefined,
+  }));
 
 const esquemaExtender = z.object(
   {
@@ -138,6 +209,8 @@ export const crearRutasSuperadmin = (
   servicio: ServicioSuperadmin,
   categorias: ServicioCategorias,
   limitadores: Limitadores,
+  tarifas: ServicioTarifas,
+  uso: ServicioUso,
 ) => {
   const rutas = Router();
 
@@ -231,6 +304,38 @@ export const crearRutasSuperadmin = (
   rutas.patch('/categorias/:id', async (req, res) => {
     const { id } = parsear(esquemaId('Identificador de categoría inválido'), req.params);
     res.json(await categorias.actualizar(sesionDe(res), id, parsear(esquemaEditarCategoria, req.body)));
+  });
+
+  // Órdenes de pago de la pasarela (pantalla "Pagos"), de la más reciente a la más antigua
+  rutas.get('/pagos', async (req, res) => {
+    const { pagina, limite, negocio, ...filtros } = parsear(esquemaListaPagos, req.query);
+    res.json(await servicio.listarPagos({ ...filtros, empresaId: negocio }, { pagina, limite }));
+  });
+
+  rutas.post('/pagos/:referencia/resincronizar', async (req, res) => {
+    const { referencia } = parsear(esquemaReferenciaPago, req.params);
+    res.json(await servicio.resincronizarPago(sesionDe(res), referencia));
+  });
+
+  // Tarifas: historial (con la vigente y las programadas) y crear una nueva. Las filas nunca se editan ni se borran:
+  // no hay PUT, PATCH ni DELETE.
+  rutas.get('/tarifas', async (_req, res) => {
+    res.json(await tarifas.listar());
+  });
+
+  rutas.post('/tarifas', async (req, res) => {
+    res.status(201).json(await tarifas.crear(sesionDe(res), parsear(esquemaCrearTarifa, req.body)));
+  });
+
+  // Uso mensual por negocio: solo cifras (nunca datos de clientes). Cada consulta queda en la actividad.
+  rutas.get('/uso', async (req, res) => {
+    const { pagina, limite, ...filtros } = parsear(esquemaListaUso, req.query);
+    res.json(await uso.listar(sesionDe(res), filtros, { pagina, limite }));
+  });
+
+  rutas.get('/uso/:id', async (req, res) => {
+    const { id } = parsear(esquemaIdNegocio, req.params);
+    res.json(await uso.detalle(sesionDe(res), id, parsear(esquemaRangoUso, req.query)));
   });
 
   rutas.get('/actividad', async (req, res) => {

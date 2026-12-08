@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { esCodigoReservado, MENSAJE_CODIGO_RESERVADO } from '../../config/codigosReservados.js';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { registro } from '../../shared/registro.js';
@@ -11,9 +12,10 @@ import { marcarPaso } from './guia.js';
 import { armarHorario, guardarHorario, listarHorarios } from './horario.js';
 import { type AlmacenFotos, urlFoto } from './fotos.js';
 import type { FilaEmpresa, FilaPerfilEmpresa } from './empresas.repositorio.js';
-import { buscarPlan, COBRO, PLANES, precioPara } from '../../config/planes.js';
+import { buscarPlan, PLANES, precioPara } from '../../config/planes.js';
 import { INTERVALOS_MINUTOS } from '../citas/disponibilidad.js';
 import { reajustarCobro } from './cobro.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 import { DIAS_RECORDATORIO, estadoEfectivo, mensajeBloqueo } from './suscripcion.js';
 
 // Mismo formato que la restricción empresas_codigo_acceso_valido (migración 007)
@@ -142,6 +144,10 @@ export const crearServicioEmpresas = ({
       const perfil = await enTransaccion(pool, async (tx) => {
         const actual = await repositorio.buscarPerfilEmpresa(tx, empresaId);
         if (!actual) return undefined;
+        // Solo al cambiar el código: un negocio que ya tenía un código hoy reservado lo conserva y sigue editando
+        if (cambios.codigoAcceso !== undefined && cambios.codigoAcceso !== actual.codigo_acceso && esCodigoReservado(cambios.codigoAcceso)) {
+          throw errores.solicitudInvalida(MENSAJE_CODIGO_RESERVADO);
+        }
         // En Colombia el departamento y la ciudad deben ser los oficiales (DIVIPOLA)
         if (actual.pais === 'CO' && cambios.departamento !== undefined && cambios.ciudad !== undefined) {
           const ubicacion = ubicacionOficial({ departamento: cambios.departamento, ciudad: cambios.ciudad });
@@ -210,9 +216,10 @@ export const crearServicioEmpresas = ({
       };
     },
 
-    // Para el registro y "Mi negocio": el código ya viene validado y en mayúsculas
+    // Para el registro y "Mi negocio": el código ya viene validado y en mayúsculas. Un código reservado no está disponible.
     async codigoDisponible(codigo: string) {
-      return { codigo, disponible: await repositorio.codigoDisponible(pool, codigo) };
+      if (esCodigoReservado(codigo)) return { codigo, disponible: false, reservado: true };
+      return { codigo, disponible: await repositorio.codigoDisponible(pool, codigo), reservado: false };
     },
 
     // Sube o reemplaza la foto del negocio. Primero guarda el archivo nuevo; si la
@@ -256,6 +263,7 @@ export const crearServicioEmpresas = ({
       if (!s) throw errores.noEncontrado('Establecimiento no encontrado');
       const estado = estadoEfectivo(s);
       const plan = buscarPlan(s.plan_equipo) ?? PLANES[PLANES.length - 1];
+      const tarifa = await tarifaVigente(pool);
       const dias = estado === 'vencida' ? 0 : s.dias_restantes;
       const mostrarRecordatorio =
         estado === 'prueba' || (estado === 'activa' && dias !== null && dias <= DIAS_RECORDATORIO);
@@ -275,10 +283,11 @@ export const crearServicioEmpresas = ({
         // Nivel (automático según los profesionales cobrados) y cuántos profesionales se cobran hoy
         planEquipo: { id: plan.id, nombre: plan.nombre, cupo: plan.cupo },
         cupoUsado: s.profesionales_cobrados,
-        cupoDisponible: Math.max(0, COBRO.maxProfesionales - s.profesionales_cobrados),
+        cupoDisponible: Math.max(0, tarifa.maxProfesionales - s.profesionales_cobrados),
         profesionalesCobrados: s.profesionales_cobrados,
         profesionalesPagados: s.profesionales_pagados,
-        precioPeriodo: s.plan ? precioPara(s.profesionales_cobrados, s.plan) : null,
+        // Precio de renovar con los profesionales de hoy y la tarifa vigente
+        precioPeriodo: s.plan ? precioPara(tarifa, s.profesionales_cobrados, s.plan) : null,
         // Día del registro (zona del negocio): la cartera no acepta rangos que empiecen antes
         fechaRegistro: s.fecha_registro,
         zonaHoraria: s.zona_horaria,
@@ -299,14 +308,24 @@ type PerfilConHorario = { perfil: FilaPerfilEmpresa; horario: ReturnType<typeof 
 
 const numeroONulo = (valor: string | null) => (valor === null ? null : Number(valor));
 
+// Sin pin, una dirección no sirve para buscar en el mapa si tiene menos de 5 caracteres o es una sola palabra sin
+// números ("Centro"): Google Maps llevaría a cualquier lado. "Cra 5 #3" sí sirve.
+const direccionUtilParaMapa = (direccion: string | null) => {
+  const d = (direccion ?? '').trim();
+  if (d.length < 5) return false;
+  return /\s/.test(d) || /\d/.test(d);
+};
+
 // Enlace de Google Maps (no necesita clave de API): con las coordenadas si el negocio
-// las tiene; si no, con la dirección, el municipio y el departamento. null si no hay datos.
+// las tiene; si no, con la dirección, el municipio y el departamento. null si no hay pin y
+// la dirección no sirve para el mapa (la app oculta el botón).
 export const enlaceGoogleMaps = (p: FilaPerfilEmpresa) => {
-  const consulta =
-    p.latitud !== null && p.longitud !== null
-      ? `${Number(p.latitud)},${Number(p.longitud)}`
-      : [p.direccion, p.ciudad, p.departamento].filter(Boolean).join(', ');
-  return consulta ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(consulta)}` : null;
+  const conPin = p.latitud !== null && p.longitud !== null;
+  if (!conPin && !direccionUtilParaMapa(p.direccion)) return null;
+  const consulta = conPin
+    ? `${Number(p.latitud)},${Number(p.longitud)}`
+    : [p.direccion?.trim(), p.ciudad, p.departamento].filter(Boolean).join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(consulta)}`;
 };
 
 // Enlace para abrir el chat de WhatsApp (el número en E.164 sin el "+"); null si no hay número

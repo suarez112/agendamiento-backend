@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { enTransaccion } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import type { Sesion } from '../auth/auth.servicio.js';
+import { bloqueoSigueLasHoras } from '../citas/disponibilidad.js';
 import { hora24AMinutos } from '../citas/horas.js';
 import { listarHorarios, NOMBRES_DIAS } from '../empresas/horario.js';
 import * as repositorio from './bloqueos.repositorio.js';
@@ -57,11 +58,22 @@ const validarContraHorario = async (pool: pg.Pool, empresaId: string, datos: Dat
       `El bloqueo debe estar dentro del horario del negocio: ${cuando} abre de ${horario.hora_apertura} a ${horario.hora_cierre}.`,
     );
   }
-  // Las franjas siguen el intervalo de horarios del negocio (alineadas al reloj: con 30, 10:00 y 10:30).
-  // También valen la apertura (para el inicio) y el cierre (para el fin) de ese día.
+  // Las franjas usan las mismas horas que ofrece la reserva (bloqueoSigueLasHoras): la malla del intervalo contada desde
+  // la apertura de ese día, el cierre (para el fin) o pegadas a una cita o bloqueo del profesional ese día. Un bloqueo
+  // semanal solo se pega a otros bloqueos semanales de ese día (las citas cambian de una semana a otra).
   if (!todoElDia) {
-    const sigue = (hhmm: string, borde: string) => hora24AMinutos(hhmm) % intervalo === 0 || hhmm === borde;
-    if (!sigue(datos.horaInicio, horario.hora_apertura) || !sigue(datos.horaFin, horario.hora_cierre)) {
+    const ocupados = await repositorio.tramosDelDia(pool, empresaId, datos);
+    const valido = bloqueoSigueLasHoras(
+      {
+        apertura: hora24AMinutos(horario.hora_apertura),
+        cierre: hora24AMinutos(horario.hora_cierre),
+        intervalo,
+        ocupados,
+      },
+      hora24AMinutos(datos.horaInicio),
+      hora24AMinutos(datos.horaFin),
+    );
+    if (!valido) {
       throw errores.solicitudInvalida(
         `Las horas del bloqueo deben seguir el intervalo de horarios del negocio: de ${intervalo} en ${intervalo} minutos.`,
       );

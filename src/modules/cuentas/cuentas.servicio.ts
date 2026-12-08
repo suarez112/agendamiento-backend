@@ -1,4 +1,6 @@
+import { registrarUltimoAcceso } from '../uso/ultimoAcceso.js';
 import type pg from 'pg';
+import { esCodigoReservado, MENSAJE_CODIGO_RESERVADO } from '../../config/codigosReservados.js';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
@@ -84,14 +86,17 @@ export const crearServicioCuentas = ({ pool, tokens, categorias, enlaceBase }: D
 
   // Un cliente que no ha aceptado las versiones vigentes de la política y los
   // términos debe aceptarlas en su próxima reserva (debeAceptarDocumentos: true)
-  const respuestaLogin = async (usuario: FilaUsuario) => ({
-    mensaje: 'Autenticación exitosa',
-    token: tokenDe(usuario),
-    usuario: respuestaUsuario(usuario),
-    ...(usuario.rol === 'cliente' && {
-      debeAceptarDocumentos: !(await tieneAutorizacionVigente(pool, usuario.id)),
-    }),
-  });
+  const respuestaLogin = async (usuario: FilaUsuario) => {
+    await registrarUltimoAcceso(pool, 'usuarios', usuario.id);
+    return {
+      mensaje: 'Autenticación exitosa',
+      token: tokenDe(usuario),
+      usuario: respuestaUsuario(usuario),
+      ...(usuario.rol === 'cliente' && {
+        debeAceptarDocumentos: !(await tieneAutorizacionVigente(pool, usuario.id)),
+      }),
+    };
+  };
 
   return {
     // Crea la empresa (en prueba), su horario y su administradora en una sola
@@ -100,8 +105,10 @@ export const crearServicioCuentas = ({ pool, tokens, categorias, enlaceBase }: D
       { clave, correo, usuario: nombreUsuario, horario, ...datosPerfil }: DatosRegistroEmpresa,
       contexto: ContextoPeticion,
     ) {
+      // Un código reservado chocaría con una pantalla de la app en el enlace público
+      if (esCodigoReservado(datosPerfil.codigoAcceso)) throw errores.solicitudInvalida(MENSAJE_CODIGO_RESERVADO);
       // Solo categorías activas; se guarda el nombre oficial
-      const perfil = { ...datosPerfil, categoria: await categorias.validarActiva(datosPerfil.categoria) };
+      const perfil ={ ...datosPerfil, categoria: await categorias.validarActiva(datosPerfil.categoria) };
       const passwordHash = await cifrarContrasena(clave);
       const { empresa, usuario } = await enTransaccion(pool, async (cliente) => {
         const empresa = await repositorio.insertarEmpresaEnPrueba(cliente, perfil, DIAS_PRUEBA);

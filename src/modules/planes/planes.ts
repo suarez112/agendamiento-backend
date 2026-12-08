@@ -1,25 +1,35 @@
 import { Router } from 'express';
-import { COBRO, DESCUENTO_ANUAL, PLANES, precioPara } from '../../config/planes.js';
+import type { Consultable } from '../../db/pool.js';
+import { MAX_ADMINS_SIN_ATENDER, PLANES, precioPara, profesionalesHastaNivel } from '../../config/planes.js';
+import { tarifaVigente } from '../tarifas/tarifas.js';
 
-// GET /api/v1/planes: cobro por profesional, niveles y lo que cuesta cada cantidad de profesionales (público)
-export const crearRutasPlanes = () => {
-  const rutas = Router();
-  const respuesta = {
+// Cobro por profesional, niveles y lo que cuesta cada cantidad de profesionales, con la tarifa vigente.
+// Es la misma función que usan las órdenes de pago: /planes y una orden nueva siempre dan el mismo número.
+export const resumenDePlanes = async (db: Consultable) => {
+  const tarifa = await tarifaVigente(db);
+  return {
     moneda: 'COP',
-    precioPrimerProfesional: COBRO.precioPrimerProfesional,
-    precioProfesionalAdicional: COBRO.precioProfesionalAdicional,
-    maximoProfesionales: COBRO.maxProfesionales,
-    maximoAdminsSinAtender: COBRO.maxAdminsSinAtender,
-    descuentoAnual: DESCUENTO_ANUAL,
-    niveles: PLANES.map((p) => ({ id: p.id, nombre: p.nombre, profesionalesDesde: p.personasDesde, profesionalesHasta: p.cupo })),
-    precios: Array.from({ length: COBRO.maxProfesionales }, (_, i) => ({
+    precioPrimerProfesional: tarifa.precioPrimerProfesional,
+    precioProfesionalAdicional: tarifa.precioProfesionalAdicional,
+    maximoProfesionales: tarifa.maxProfesionales,
+    maximoAdminsSinAtender: MAX_ADMINS_SIN_ATENDER,
+    descuentoAnual: tarifa.descuentoAnual,
+    // Mínimo de un cargo proporcional al agregar un profesional a mitad del periodo (tarifa vigente)
+    cargoMinimo: tarifa.cargoProporcionalMinimo,
+    niveles: PLANES.map((p) => ({ id: p.id, nombre: p.nombre, profesionalesDesde: p.personasDesde, profesionalesHasta: profesionalesHastaNivel(p, tarifa.maxProfesionales) })),
+    precios: Array.from({ length: tarifa.maxProfesionales }, (_, i) => ({
       profesionales: i + 1,
-      mensual: precioPara(i + 1, 'mensual'),
-      anual: precioPara(i + 1, 'anual'),
+      mensual: precioPara(tarifa, i + 1, 'mensual'),
+      anual: precioPara(tarifa, i + 1, 'anual'),
     })),
   };
-  rutas.get('/', (_req, res) => {
-    res.json(respuesta);
+};
+
+// GET /api/v1/planes (público)
+export const crearRutasPlanes = (db: Consultable) => {
+  const rutas = Router();
+  rutas.get('/', async (_req, res) => {
+    res.json(await resumenDePlanes(db));
   });
   return rutas;
 };

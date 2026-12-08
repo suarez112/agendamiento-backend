@@ -44,11 +44,19 @@ const BORRAR_NOMBRE_EN_CITAS = `UPDATE citas ci SET cliente_nombre = NULL FROM c
 // cuando la transacción termine.
 const ANONIMIZAR_EQUIPO = `UPDATE barberos
    SET nombre = '${PROFESIONAL_ANONIMO}', especialidad = NULL, foto_url = NULL, activo = false, atiende_clientes = false,
-       usuario = NULL, password_hash = NULL, version_sesion = version_sesion + 1`;
+       usuario = NULL, password_hash = NULL, version_sesion = version_sesion + 1, orden_pago_id = NULL`;
 
 const anonimizarEquipo = async (tx: pg.PoolClient, donde: 'empresa_id' | 'usuario_id', valor: string) => {
   const { rows } = await tx.query<{ foto_url: string }>(
     `SELECT foto_url FROM barberos WHERE ${donde} = $1 AND foto_url IS NOT NULL`,
+    [valor],
+  );
+  // Sus órdenes de cargo abiertas quedan canceladas antes de soltar orden_pago_id (si la pasarela aprueba una después,
+  // no activa nada: requiere revisión). Las aprobadas no se tocan: son historial.
+  await tx.query(
+    `UPDATE ordenes_pago SET cancelada_en = now(), actualizada_en = now()
+     WHERE tipo = 'cargo_profesional' AND estado <> 'aprobada' AND cancelada_en IS NULL
+       AND barbero_id IN (SELECT id FROM barberos WHERE ${donde} = $1)`,
     [valor],
   );
   await tx.query(`${ANONIMIZAR_EQUIPO} WHERE ${donde} = $1`, [valor]);
@@ -75,6 +83,15 @@ export const crearServicioEliminacion = ({ pool, fotos }: Dependencias) => ({
 
     const fotosABorrar: string[] = [];
     await enTransaccion(pool, async (tx) => {
+      // Mismo orden de bloqueo que la confirmación del pago: órdenes de cargo abiertas → empresa → profesional
+      if (sesion.empresaId) {
+        await tx.query(
+          `SELECT id FROM ordenes_pago
+           WHERE empresa_id = $1 AND tipo = 'cargo_profesional' AND estado <> 'aprobada' AND cancelada_en IS NULL
+           ORDER BY id FOR UPDATE`,
+          [sesion.empresaId],
+        );
+      }
       if (sesion.rol === 'admin' && sesion.empresaId) {
         const empresaId = sesion.empresaId;
         await tx.query('SELECT 1 FROM empresas WHERE id = $1 FOR UPDATE', [empresaId]);

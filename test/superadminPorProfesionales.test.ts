@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { COBRO, precioMensualPara } from '../src/config/planes.js';
+import { precioMensualPara } from '../src/config/planes.js';
 import { type Contexto, crearSuperadmin, iniciar, pedir, registrarEmpresa } from './apoyo/servidor.js';
+import { TARIFA_INICIAL } from './apoyo/tarifaInicial.js';
 
 // Estadística de negocios por número de profesionales cobrados
 describe('superadmin: negocios por número de profesionales', () => {
@@ -18,7 +19,7 @@ describe('superadmin: negocios por número de profesionales', () => {
 
   test('trae un grupo por cada número de 1 a 10 con su nivel, y "negocios por nivel" ya no se repite', async () => {
     const json = await ingresos();
-    assert.deepEqual(json.negociosPorProfesionales.map((g: { profesionales: number }) => g.profesionales), Array.from({ length: COBRO.maxProfesionales }, (_, i) => i + 1));
+    assert.deepEqual(json.negociosPorProfesionales.map((g: { profesionales: number }) => g.profesionales), Array.from({ length: TARIFA_INICIAL.maxProfesionales }, (_, i) => i + 1));
     assert.equal(grupo(json, 1).nivel, 'emprendedor');
     assert.equal(grupo(json, 3).nivel, 'equipo');
     assert.equal(grupo(json, 6).nivel, 'pro');
@@ -52,7 +53,7 @@ describe('superadmin: negocios por número de profesionales', () => {
     const tres = grupo(despues, 3);
     assert.equal(tres.negocios, antesTres.negocios + 1);
     assert.equal(tres.activos, antesTres.activos + 1);
-    assert.equal(tres.ingresoMensual.bruto, antesTres.ingresoMensual.bruto + precioMensualPara(3));
+    assert.equal(tres.ingresoMensual.bruto, antesTres.ingresoMensual.bruto + precioMensualPara(TARIFA_INICIAL, 3));
     assert.equal(tres.ingresoMensual.neto, tres.ingresoMensual.bruto - tres.ingresoMensual.comisionPasarela);
     // El negocio salió del grupo de 1 profesional
     assert.equal(grupo(despues, 1).negocios, grupo(antes, 1).negocios - 1);
