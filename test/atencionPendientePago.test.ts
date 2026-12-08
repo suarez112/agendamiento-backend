@@ -422,3 +422,55 @@ describe('atención pendiente: webhook repetido', () => {
     assert.equal((await filas(ctx, `SELECT 1 FROM cargos WHERE empresa_id = $1 AND pagado_por = 'pasarela'`, [empresaId])).length, 1);
   });
 });
+
+describe('eliminar la cuenta con pagos de cargo pendientes', () => {
+  let ctx: Contexto;
+  let superadmin: string;
+  before(async () => {
+    ctx = await iniciar({ entorno: { URL_PAGOS, PROVEEDOR_PAGO: 'simulado' } });
+    superadmin = await crearSuperadmin(ctx);
+  });
+  after(() => ctx.cerrar());
+
+  const eliminar = (token: string, body: Record<string, unknown>) =>
+    pedir(ctx, '/api/v1/cuentas/eliminar', { method: 'POST', token, body: { clave: CLAVE_ADMIN, ...body } });
+
+  test('el negocio sigue: la orden pendiente de su "Yo también atiendo" queda cancelada', async () => {
+    const { token } = await negocio(ctx, superadmin);
+    const yo = await yoAtiendo(ctx, token, true);
+    assert.equal(yo.json.perfil.estado, 'atencion_pendiente_pago', yo.texto);
+    const r = await eliminar(token, {});
+    assert.equal(r.estado, 200, r.texto);
+    const o = await orden(ctx, yo.json.perfil.pago.referencia);
+    assert.equal(o.estado, 'pendiente');
+    assert.ok(o.cancelada_en, 'la orden abierta queda cancelada');
+  });
+
+  test('cierra el negocio: se cancelan las órdenes abiertas del equipo y las aprobadas quedan intactas', async () => {
+    const r = await registrarEmpresa(ctx, { correo: `atencion${++n}@central.co` });
+    const token = r.json.token as string;
+    const empresaId = r.json.empresa.id as string;
+    assert.equal((await alta(ctx, token, { rol: 'empleado' })).estado, 201);
+    const p = await pedir(ctx, `/api/v1/superadmin/negocios/${empresaId}/plan`, { method: 'POST', token: superadmin, body: { periodo: 'mensual' } });
+    assert.equal(p.estado, 200, p.texto);
+    // Un profesional invitado cuyo pago se aprobó (historial) y otro todavía pendiente
+    const pagado = await alta(ctx, token, { rol: 'empleado' });
+    await pagarSimulado(ctx, pagado.json.pago.urlPago, 'aprobar');
+    assert.equal((await confirmar(ctx, token, pagado.json.pago.referencia)).json.activada, true);
+    const pendiente = await alta(ctx, token, { rol: 'empleado' });
+    assert.equal(pendiente.json.estado, 'pendiente_pago', pendiente.texto);
+    const yo = await yoAtiendo(ctx, token, true);
+    assert.equal(yo.json.perfil.estado, 'atencion_pendiente_pago', yo.texto);
+
+    const e = await eliminar(token, { eliminarNegocio: true });
+    assert.equal(e.estado, 200, e.texto);
+    for (const ref of [pendiente.json.pago.referencia, yo.json.perfil.pago.referencia]) {
+      const o = await orden(ctx, ref);
+      assert.equal(o.estado, 'pendiente');
+      assert.ok(o.cancelada_en, `${ref} queda cancelada`);
+    }
+    const aprobada = await orden(ctx, pagado.json.pago.referencia);
+    assert.equal(aprobada.estado, 'aprobada');
+    assert.equal(aprobada.cancelada_en, null, 'la aprobada no se toca');
+  });
+});
