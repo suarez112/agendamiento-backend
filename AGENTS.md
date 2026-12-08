@@ -1294,3 +1294,12 @@ Guardar la notificación y enviar la push son pasos independientes: sin token de
 - Integridad en la base: llaves foráneas compuestas `(empresa_id, …)` aíslan negocios; `citas_sin_solapamiento` impide dobles reservas (la API responde 409); CHECK en estados, horarios y precios.
 - Límites por IP (cada ruta de login con el suyo, código de negocio, reservas, registro, recuperar contraseña, general), por cuenta en la base de datos (inicios de sesión) y por correo (pedir códigos de recuperación), `helmet` y CORS con lista de orígenes. Ver "Límites, bloqueos y sesiones".
 - Prueba cada regla nueva con un test de integración en `test/`.
+
+## Hallazgos de revisión pospuestos
+
+De la revisión de CodeRabbit del PR #23; se retoman después de publicar. El texto exacto de cada uno está en esa revisión.
+
+- `src/modules/equipo/equipo.repositorio.ts`: hallazgos de la revisión sobre las consultas de pendientes de pago, sin atender todavía.
+- `src/modules/equipo/equipo.servicio.ts`: hallazgos de la revisión sobre reintentar, cancelar y cambiar la atención pendiente, sin atender todavía.
+- `src/modules/empresas/cobro.ts` (`activarProfesionalPagado`): al renovar con un pendiente sin pagar, su cargo se cobra con los días y la tarifa del periodo viejo (ver "Punto abierto: renovar con un pendiente sin pagar").
+- Menores restantes de la misma revisión (los no arreglados en la tanda de diciembre de 2026): revisar la lista en el PR #23.
