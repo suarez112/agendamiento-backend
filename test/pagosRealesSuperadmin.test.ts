@@ -140,6 +140,19 @@ describe('superadmin: activar plan con pago manual', () => {
     assert.equal(a.referencia_pago, null);
   });
 
+  test('el monto llega al servicio redondeado a centavos', async () => {
+    const { id } = await negocioNuevo(ctx);
+    const r = await activar(id, { periodo: 'mensual', metodoPago: 'efectivo', monto: 1000.000000001 });
+    assert.equal(r.estado, 200, r.texto);
+    assert.equal((await ultimaActivacion(id)).monto_cobrado, 1000);
+    const [act] = await filas(
+      ctx,
+      `SELECT detalle FROM actividad_superadmin WHERE empresa_id = $1 AND accion = 'activar_plan' ORDER BY id DESC LIMIT 1`,
+      [id],
+    );
+    assert.equal(act.detalle.pago.monto, 1000);
+  });
+
   test('rechaza datos inválidos sin activar nada', async () => {
     const { id } = await negocioNuevo(ctx);
     const casos: [unknown, RegExp][] = [
@@ -148,6 +161,8 @@ describe('superadmin: activar plan con pago manual', () => {
       [{ periodo: 'mensual', metodoPago: 'efectivo', monto: -5 }, /no puede ser negativo/],
       [{ periodo: 'mensual', metodoPago: 'efectivo', monto: '35000' }, /debe ser un número/],
       [{ periodo: 'mensual', metodoPago: 'efectivo', monto: 10.123 }, /máximo dos decimales/],
+      // Positivo pero por debajo de un centavo: no es un monto cobrado
+      [{ periodo: 'mensual', metodoPago: 'efectivo', monto: 0.000000001 }, /mayor que 0/],
       [{ periodo: 'mensual', metodoPago: 'wompi', monto: 35000 }, /se registran solos/],
       [{ periodo: 'mensual', metodoPago: 'nequi', monto: 35000 }, /"transferencia", "efectivo" o "cortesia"/],
       [{ periodo: 'mensual', monto: 35000 }, /Envía el método de pago en "metodoPago"/],

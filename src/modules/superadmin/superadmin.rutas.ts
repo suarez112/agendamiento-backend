@@ -111,6 +111,7 @@ const MENSAJE_METODO = 'El método de pago debe ser "transferencia", "efectivo" 
 const MENSAJE_WOMPI =
   'Los pagos con Wompi se registran solos cuando la pasarela los confirma. Aquí usa "transferencia", "efectivo" o "cortesia".';
 const MENSAJE_SIN_METODO = 'Envía el método de pago en "metodoPago" junto con el monto o la referencia del pago';
+const aCentavosDePeso = (pesos: number) => Math.round(pesos * 100);
 const MENSAJE_MONTO = 'Para una transferencia o un pago en efectivo, envía el monto cobrado en "monto" (mayor que 0)';
 const MAX_REFERENCIA = 100;
 
@@ -151,12 +152,13 @@ const esquemaPlan = z
     const monto = precio('monto').safeParse(d.monto);
     if (d.monto === undefined || d.monto === null) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
     else if (!monto.success) ctx.addIssue({ code: 'custom', message: monto.error.issues[0].message });
-    else if (monto.data <= 0) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
+    // Mínimo un centavo (un monto positivo por debajo de eso se guardaría como 0)
+    else if (aCentavosDePeso(monto.data) < 1) ctx.addIssue({ code: 'custom', message: MENSAJE_MONTO });
   })
   .transform(({ monto, ...d }) => ({
     ...d,
-    // La cortesía fuerza 0 aunque llegue otro monto
-    montoCobrado: d.metodoPago === 'cortesia' ? 0 : d.metodoPago ? (monto as number) : undefined,
+    // La cortesía fuerza 0 aunque llegue otro monto. Al servicio llega el monto ya redondeado a centavos
+    montoCobrado: d.metodoPago === 'cortesia' ? 0 : d.metodoPago ? aCentavosDePeso(monto as number) / 100 : undefined,
   }));
 
 const esquemaExtender = z.object(
