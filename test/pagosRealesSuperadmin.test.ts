@@ -188,7 +188,9 @@ describe('superadmin: ingresos reales', () => {
   after(() => ctx.cerrar());
 
   test('suman pasarela, transferencia y efectivo; cortesías no; comisión solo a la pasarela; lo sin método va aparte', async () => {
-    const hoy = `(now() AT TIME ZONE 'America/Bogota')::date`;
+    // Una sola fecha explícita para las activaciones y los cargos; se valida el mes y el año de esa fecha
+    const fecha = (await filas(ctx, `SELECT to_char((now() AT TIME ZONE 'America/Bogota')::date, 'YYYY-MM-DD') AS f`))[0].f as string;
+    const hoy = `'${fecha}'::date`;
     const fila = (origen: string, precio: number, metodo: string | null, monto: number | null) =>
       `('emp_a', 'NEGA', 'Negocio A', 'equipo', 'mensual', ${precio}, ${hoy}, '${origen}', 2, ${metodo ? `'${metodo}'` : 'NULL'}, ${monto ?? 'NULL'})`;
     await ctx.pool.query(
@@ -231,11 +233,11 @@ describe('superadmin: ingresos reales', () => {
       cortesia: { cantidad: 1 },
     });
 
-    // El mes actual (último de porMes) y el año actual traen lo mismo
-    const mes = i.porMes[i.porMes.length - 1];
+    // El mes y el año de esa fecha traen lo mismo
+    const mes = i.porMes.find((m: { mes: string }) => m.mes === fecha.slice(0, 7));
     assert.equal(mes.bruto, bruto);
     assert.equal(mes.comisionPasarela, comision);
-    assert.equal(i.porAnio[i.porAnio.length - 1].bruto, bruto);
+    assert.equal(i.porAnio.find((a: { anio: number }) => a.anio === Number(fecha.slice(0, 4))).bruto, bruto);
     assert.equal(i.mejorMes.bruto, bruto);
 
     // Sin método: panel, comando, histórico, manual antiguo y el cargo del comando (el pagado con la activación no cuenta)
@@ -243,8 +245,7 @@ describe('superadmin: ingresos reales', () => {
     assert.equal(i.sinClasificar.activaciones, 4);
     assert.equal(i.sinClasificar.cargos, 1);
     assert.equal(i.sinClasificar.porMes.length, 12);
-    assert.equal(i.sinClasificar.porMes[11].total, i.sinClasificar.total);
-    assert.equal(i.sinClasificar.porMes[11].mes, mes.mes);
+    assert.equal(i.sinClasificar.porMes.find((m: { mes: string }) => m.mes === mes.mes).total, i.sinClasificar.total);
 
     // Los campos de siempre siguen en la respuesta
     for (const campo of ['moneda', 'porMes', 'porAnio', 'mejorMes', 'mejorAnio', 'profesionales', 'ingresoPromedioPorNegocio', 'negociosPorProfesionales', 'mensualVsAnual', 'cargosProporcionalesDelMes', 'nota']) {
@@ -298,34 +299,47 @@ describe('superadmin: contacto y fin real de cada negocio', () => {
     assert.deepEqual((await detalle(id)).contacto, { whatsapp: '+573001234567', whatsappUrl: 'https://wa.me/573001234567' });
   });
 
+  // Días desde hoy (zona del negocio) hasta "fin", leídos antes y después de la consulta: si pasa la medianoche en
+  // medio, se acepta cualquiera de los dos
+  const hoyServidor = async () => (await filas(ctx, `SELECT (now() AT TIME ZONE 'America/Bogota')::date::text AS f`))[0].f as string;
+  const diasEntre = (desde: string, hasta: string) => Math.round((Date.parse(hasta) - Date.parse(desde)) / 86_400_000);
+  const conTolerancia = async <T>(fin: string, consultar: () => Promise<T>) => {
+    const antes = await hoyServidor();
+    const resultado = await consultar();
+    const despues = await hoyServidor();
+    return { resultado, validos: [diasEntre(antes, fin), diasEntre(despues, fin)] };
+  };
+
   test('negocio vencido: fechaFin es el fin real y diasDesdeFin es negativo; diasRestantes no cambia', async () => {
     const { id } = await negocioNuevo(ctx, { nombre: 'Barbería Vencida' });
+    const fin = fechaEnDias(-5);
     // Plan vencido hace 5 días, con el estado guardado ya en "vencida" (sin "fin" para la regla de siempre)
     await ctx.pool.query(
       `UPDATE empresas SET estado_suscripcion = 'vencida', plan_suscripcion = 'mensual', fecha_pago = $2::date - 30, suscripcion_fin = $2::date
        WHERE id = $1`,
-      [id, fechaEnDias(-5)],
+      [id, fin],
     );
-    const n = await enLista(id, 'Barbería Vencida');
+    const { resultado: n, validos } = await conTolerancia(fin, () => enLista(id, 'Barbería Vencida'));
     assert.equal(n.estado, 'vencido');
-    assert.equal(n.fechaFin, fechaEnDias(-5));
-    assert.equal(n.diasDesdeFin, -5);
+    assert.equal(n.fechaFin, fin);
+    assert.ok(validos.includes(n.diasDesdeFin), `${n.diasDesdeFin} en ${validos}`);
     assert.equal(n.diasRestantes, null);
-    const d = await detalle(id);
-    assert.equal(d.fechaFin, fechaEnDias(-5));
-    assert.equal(d.diasDesdeFin, -5);
+    const { resultado: d, validos: validosD } = await conTolerancia(fin, () => detalle(id));
+    assert.equal(d.fechaFin, fin);
+    assert.ok(validosD.includes(d.diasDesdeFin), `${d.diasDesdeFin} en ${validosD}`);
     assert.equal(d.suscripcion.fechaFin, null);
 
     // Prueba vencida: el fin real sale de trial_ends_at
+    const finPrueba = fechaEnDias(-3);
     await ctx.pool.query(
       `UPDATE empresas SET estado_suscripcion = 'trial', plan_suscripcion = NULL, suscripcion_fin = NULL,
               fecha_pago = NULL, trial_ends_at = ($2::date + time '12:00') AT TIME ZONE zona_horaria WHERE id = $1`,
-      [id, fechaEnDias(-3)],
+      [id, finPrueba],
     );
-    const p = await enLista(id, 'Barbería Vencida');
+    const { resultado: p, validos: validosP } = await conTolerancia(finPrueba, () => enLista(id, 'Barbería Vencida'));
     assert.equal(p.estado, 'vencido');
-    assert.equal(p.fechaFin, fechaEnDias(-3));
-    assert.equal(p.diasDesdeFin, -3);
+    assert.equal(p.fechaFin, finPrueba);
+    assert.ok(validosP.includes(p.diasDesdeFin), `${p.diasDesdeFin} en ${validosP}`);
     assert.equal(p.diasRestantes, 0);
   });
 
