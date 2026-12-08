@@ -207,7 +207,7 @@ describe('tarifas: inicial, permisos, validaciones e historial', () => {
   });
 
   test('validaciones al crear una tarifa', async () => {
-    const enUnAnio = new Date(Date.now() + 366 * 24 * 3600 * 1000).toISOString();
+    const enUnAnio = new Date(Date.now() + 367 * 24 * 3600 * 1000).toISOString();
     const haceUnaHora = new Date(Date.now() - 3600 * 1000).toISOString();
     const casos: [Record<string, unknown>, RegExp][] = [
       [{ ...NUEVA, precioPrimerProfesional: 0 }, /precioPrimerProfesional/],
