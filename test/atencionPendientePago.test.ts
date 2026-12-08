@@ -339,6 +339,34 @@ describe('atención pendiente: máximo de profesionales', () => {
     assert.match(yo.json.error, /hasta 2 profesionales/);
     assert.equal((await alta(ctx, token, { rol: 'empleado' })).estado, 409);
   });
+
+  test('una orden vieja que se aprueba después no activa ni borra la orden vigente: requiere revisión', async () => {
+    const { token, empresaId, adminId } = await negocio(ctx, superadmin);
+    const a = await atender(ctx, token, adminId, true);
+    assert.equal((await atender(ctx, token, adminId, false)).estado, 200);
+    const b = await atender(ctx, token, adminId, true);
+    assert.equal(b.json.estado, 'atencion_pendiente_pago');
+    const ordenB = await orden(ctx, b.json.pago.referencia);
+    const antes = await empresa(ctx, empresaId);
+
+    // La pasarela aprueba la orden A (vieja): no es la que tiene guardada el integrante
+    await pagarSimulado(ctx, a.json.pago.urlPago, 'aprobar');
+    const c = await confirmar(ctx, token, a.json.pago.referencia);
+    assert.equal(c.estado, 200, c.texto);
+    assert.equal(c.json.activada, false);
+    assert.equal(c.json.requiereRevision, 'invitacion_cancelada');
+    assert.deepEqual(await barbero(ctx, adminId), { activo: true, atiende_clientes: false, orden_pago_id: ordenB.id });
+    assert.deepEqual(await empresa(ctx, empresaId), antes);
+    assert.equal((await cargos(ctx, empresaId)).length, 0);
+
+    // La orden B (la vigente) sí activa al aprobarse
+    await pagarSimulado(ctx, b.json.pago.urlPago, 'aprobar');
+    const cb = await confirmar(ctx, token, b.json.pago.referencia);
+    assert.equal(cb.json.activada, true, cb.texto);
+    assert.deepEqual(await barbero(ctx, adminId), { activo: true, atiende_clientes: true, orden_pago_id: null });
+    assert.equal((await empresa(ctx, empresaId)).profesionales_pagados, antes.profesionales_pagados + 1);
+  });
+
 });
 
 describe('atención pendiente: webhook repetido', () => {

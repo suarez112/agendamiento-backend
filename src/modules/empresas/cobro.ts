@@ -251,6 +251,8 @@ export const activarProfesionalPagado = async (
   if (b.orden_pago_id === null) {
     return { activado: false, motivo: b.activo && b.atiende_clientes ? 'profesional_ya_activo' : 'invitacion_cancelada' };
   }
+  // Sigue pendiente, pero con otra orden (esta se canceló o se reemplazó): no activa ni toca la orden vigente
+  if (b.orden_pago_id !== o.id) return { activado: false, motivo: 'invitacion_cancelada' };
 
   const f = await leerCobro(db, o.empresaId);
   const { cobrados } = await contarEquipoCobrable(db, o.empresaId);
