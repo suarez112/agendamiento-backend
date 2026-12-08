@@ -493,3 +493,39 @@ describe('profesional pendiente: webhook repetido', () => {
     }
   });
 });
+
+describe('profesional pendiente: permisos de reintentar y cancelar el pago', () => {
+  let ctx: Contexto;
+  let superadmin: string;
+  before(async () => {
+    ctx = await iniciar({ entorno: { URL_PAGOS, PROVEEDOR_PAGO: 'simulado' } });
+    superadmin = await crearSuperadmin(ctx);
+  });
+  after(() => ctx.cerrar());
+
+  test('un empleado no puede (403) y un administrador de otro negocio tampoco (404); nada cambia', async () => {
+    const a = await negocioConPlan(ctx, superadmin);
+    const pendiente = await agregar(ctx, a.token);
+    assert.equal(pendiente.json.estado, 'pendiente_pago', pendiente.texto);
+    const id = pendiente.json.id as string;
+    const referencia = pendiente.json.pago.referencia as string;
+    const ordenAntes = await orden(ctx, referencia);
+    const barberoAntes = await barbero(ctx, id);
+
+    const primero = (await pedir(ctx, '/api/v1/equipo', { token: a.token })).json.find((m: { id: string }) => m.id === a.primeroId);
+    const login = await pedir(ctx, '/api/v1/auth/login', { method: 'POST', body: { usuario: primero.usuario, clave: CLAVE_ADMIN } });
+    assert.equal(login.estado, 200, login.texto);
+    const otro = await negocioConPlan(ctx, superadmin);
+
+    for (const [token, estado] of [
+      [login.json.token as string, 403],
+      [otro.token, 404],
+    ] as const) {
+      assert.equal((await pedir(ctx, `/api/v1/equipo/${id}/pago`, { method: 'POST', token })).estado, estado);
+      assert.equal((await pedir(ctx, `/api/v1/equipo/${id}/invitacion`, { method: 'DELETE', token })).estado, estado);
+    }
+    assert.deepEqual(await orden(ctx, referencia), ordenAntes);
+    assert.deepEqual(await barbero(ctx, id), barberoAntes);
+    assert.equal((await filas(ctx, 'SELECT 1 FROM ordenes_pago WHERE barbero_id = $1', [id])).length, 1);
+  });
+});
