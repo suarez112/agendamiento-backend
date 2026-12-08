@@ -68,9 +68,10 @@ export const crearServicioFunciones = ({ pool }: { pool: pg.Pool }) => {
           moneda: 'COP',
           mensual: precioPara(tarifa, cobrados, 'mensual'),
           anual: precioPara(tarifa, cobrados, 'anual'),
-          // Lo que costaría el siguiente profesional (cargo completo del periodo, antes de prorratear)
-          siguienteProfesionalMensual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'mensual'),
-          siguienteProfesionalAnual: lleno ? null : precioPuesto(tarifa, cobrados + 1, 'anual'),
+          // Lo que costaría el siguiente profesional (cargo completo del periodo, antes de prorratear). Los pendientes
+          // de pago ocupan su puesto: el siguiente es el cobrados + pendientes + 1, igual que simularAgregarProfesional
+          siguienteProfesionalMensual: lleno ? null : precioPuesto(tarifa, cobrados + pendientes + 1, 'mensual'),
+          siguienteProfesionalAnual: lleno ? null : precioPuesto(tarifa, cobrados + pendientes + 1, 'anual'),
         },
         // Qué pasa si se agrega un profesional que atiende clientes: el cargo de hoy sale de la MISMA función que crea
         // el cargo real (simularAgregarProfesional / cargoAlAgregar). null si ya está en el máximo de la tarifa.

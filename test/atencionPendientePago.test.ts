@@ -474,3 +474,27 @@ describe('eliminar la cuenta con pagos de cargo pendientes', () => {
     assert.equal(aprobada.cancelada_en, null, 'la aprobada no se toca');
   });
 });
+
+describe('/funciones con un pago de cargo pendiente', () => {
+  let ctx: Contexto;
+  let superadmin: string;
+  before(async () => {
+    ctx = await iniciar({ entorno: { URL_PAGOS, PROVEEDOR_PAGO: 'simulado' } });
+    superadmin = await crearSuperadmin(ctx);
+  });
+  after(() => ctx.cerrar());
+
+  test('el precio del siguiente profesional es el del próximo puesto: el pendiente ocupa el suyo', async () => {
+    const { token, adminId } = await negocio(ctx, superadmin);
+    const empleado = (await pedir(ctx, '/api/v1/equipo', { token })).json.find((m: { rol: string }) => m.rol === 'empleado');
+    const r = await atender(ctx, token, adminId, true);
+    assert.equal(r.json.estado, 'atencion_pendiente_pago', r.texto);
+    // Sin nadie que atienda, el pendiente sigue ocupando el puesto 2: el siguiente sería el 3 (precio adicional)
+    assert.equal((await pedir(ctx, `/api/v1/equipo/${empleado.id}`, { method: 'DELETE', token })).estado, 200);
+    const planes = (await pedir(ctx, '/api/v1/planes')).json;
+    const f = (await pedir(ctx, '/api/v1/funciones', { token })).json;
+    assert.equal(f.profesionales.cobrados, 0);
+    assert.equal(f.precio.siguienteProfesionalMensual, planes.precioProfesionalAdicional);
+    assert.equal(f.precio.siguienteProfesionalAnual, planes.precios[1].anual - planes.precios[0].anual);
+  });
+});
