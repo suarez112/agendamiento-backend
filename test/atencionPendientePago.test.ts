@@ -367,6 +367,25 @@ describe('atención pendiente: máximo de profesionales', () => {
     assert.equal((await empresa(ctx, empresaId)).profesionales_pagados, antes.profesionales_pagados + 1);
   });
 
+  test('un plan que ya cubre al profesional pendiente: aprobar su cargo no suma otro puesto pagado', async () => {
+    const { token, empresaId, adminId } = await negocio(ctx, superadmin);
+    const r = await atender(ctx, token, adminId, true);
+    assert.equal(r.json.estado, 'atencion_pendiente_pago');
+    // Antes de pagar el cargo, se paga un plan para 2 profesionales
+    const plan = await pedir(ctx, '/api/v1/pagos/ordenes', { method: 'POST', token, body: { profesionales: 2, periodo: 'mensual' } });
+    assert.equal(plan.estado, 201, plan.texto);
+    await pagarSimulado(ctx, plan.json.urlPago, 'aprobar');
+    assert.equal((await confirmar(ctx, token, plan.json.referencia)).json.activada, true);
+    assert.equal((await empresa(ctx, empresaId)).profesionales_pagados, 2);
+
+    await pagarSimulado(ctx, r.json.pago.urlPago, 'aprobar');
+    const c = await confirmar(ctx, token, r.json.pago.referencia);
+    assert.equal(c.json.activada, true, c.texto);
+    assert.equal((await barbero(ctx, adminId)).atiende_clientes, true);
+    const cobrados = (await fila(ctx, 'SELECT count(*)::int AS n FROM barberos WHERE empresa_id = $1 AND activo AND atiende_clientes', [empresaId])).n;
+    assert.equal(cobrados, 2);
+    assert.equal((await empresa(ctx, empresaId)).profesionales_pagados, 2, 'no queda un puesto pagado de más');
+  });
 });
 
 describe('atención pendiente: webhook repetido', () => {

@@ -271,8 +271,14 @@ export const activarProfesionalPagado = async (
       : 'UPDATE barberos SET activo = true, orden_pago_id = NULL WHERE id = $1',
     [o.barberoId],
   );
-  // El puesto queda pagado solo ahora, con el pago aprobado
-  await db.query('UPDATE empresas SET profesionales_pagados = profesionales_pagados + 1 WHERE id = $1', [o.empresaId]);
+  // El puesto queda pagado solo ahora, con el pago aprobado. Si lo pagado ya cubre a los que atienden con él (p. ej. un
+  // plan pagado para más profesionales mientras su cargo estaba pendiente), no se suma otro puesto.
+  await db.query(
+    `UPDATE empresas
+     SET profesionales_pagados = CASE WHEN profesionales_pagados >= $2::int THEN profesionales_pagados ELSE profesionales_pagados + 1 END
+     WHERE id = $1`,
+    [o.empresaId, cobrados + 1],
+  );
   await db.query(
     `INSERT INTO cargos (empresa_id, empresa_codigo, empresa_nombre, barbero_id, concepto, periodo, dias_restantes, dias_periodo,
                          monto, fecha, estado, fecha_pago, pagado_en, pagado_por, orden_pago_id)
