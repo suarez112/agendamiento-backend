@@ -65,6 +65,7 @@ export const crearServicioEmpresas = ({
         horario: dias,
         // false si la suscripción venció: la app puede avisar antes de reservar
         recibiendoReservas: Boolean(suscripcion?.habilitada),
+        pais: empresa.pais,
         zonaHoraria: empresa.zona_horaria,
         whatsappContacto: empresa.whatsapp_contacto,
         whatsappUrl: enlaceWhatsapp(empresa.whatsapp_contacto),

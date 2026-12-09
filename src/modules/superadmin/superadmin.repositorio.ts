@@ -245,7 +245,7 @@ export const DIAS_POR_VENCER = 7;
 export const NEGOCIOS = `(
   SELECT e.id, e.nombre, e.codigo_acceso, e.ciudad, e.departamento, e.plan_equipo, e.plan_suscripcion AS periodo,
          e.estado_suscripcion, e.suspendida_en, e.suspension_motivo, e.categoria, e.direccion,
-         e.nombre_administradora, e.trial_ends_at, e.fecha_pago, e.dias_prueba_sumados, e.zona_horaria,
+         e.nombre_administradora, e.trial_ends_at, e.fecha_pago, e.dias_prueba_sumados, e.pais, e.zona_horaria,
          e.whatsapp_contacto,
          (e.created_at AT TIME ZONE e.zona_horaria)::date AS registro,
          f.fin, f.hoy, f.fin - f.hoy AS dias,
@@ -307,6 +307,7 @@ export type FilaNegocio = {
   administradores: number;
   empleados: number;
   administradores_sin_atender: number;
+  pais: string;
   zona_horaria: string;
   // Fin real (AAAA-MM-DD) y días de ese fin a hoy (negativo si ya pasó); null si no tiene ninguna fecha
   fin_real: string | null;
@@ -319,7 +320,7 @@ export const listarNegocios = async (db: Consultable, f: FiltrosNegocios) =>
   (
     await db.query<FilaNegocio & { total: number }>(
       `SELECT id, nombre, codigo_acceso, ciudad, departamento, plan_equipo, periodo, estado, dias,
-              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria,
+              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, pais, zona_horaria,
               to_char(fin_real, 'YYYY-MM-DD') AS fin_real, dias_fin_real, count(*) OVER ()::int AS total
        FROM ${NEGOCIOS}
        WHERE ($1::varchar IS NULL OR position(lower($1) in lower(nombre)) > 0 OR position(lower($1) in lower(codigo_acceso)) > 0)
@@ -379,7 +380,7 @@ export const buscarNegocio = async (db: Consultable, id: string) =>
   (
     await db.query<FilaDetalleNegocio>(
       `SELECT id, nombre, codigo_acceso, ciudad, departamento, plan_equipo, periodo, estado, dias,
-              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, zona_horaria,
+              to_char(registro, 'YYYY-MM-DD') AS registro, equipo_activo, cobrados, administradores, empleados, administradores_sin_atender, pais, zona_horaria,
               to_char(fin_real, 'YYYY-MM-DD') AS fin_real, dias_fin_real, whatsapp_contacto, estado_suscripcion, categoria, direccion,
               nombre_administradora, trial_ends_at, to_char(fecha_pago, 'YYYY-MM-DD') AS fecha_pago,
               to_char(fin, 'YYYY-MM-DD') AS fecha_fin, dias_prueba_sumados, suspendida_en, suspension_motivo

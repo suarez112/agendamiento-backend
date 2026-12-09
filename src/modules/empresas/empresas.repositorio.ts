@@ -6,13 +6,14 @@ export type FilaEmpresa = {
   codigo_acceso: string;
   color_primario: string | null;
   color_secundario: string | null;
+  pais: string;
   zona_horaria: string;
   whatsapp_contacto: string | null;
   anticipacion_cancelacion_horas: number;
 };
 
 const COLUMNAS_EMPRESA =
-  'id, nombre, codigo_acceso, color_primario, color_secundario, zona_horaria, whatsapp_contacto, anticipacion_cancelacion_horas';
+  'id, nombre, codigo_acceso, color_primario, color_secundario, pais, zona_horaria, whatsapp_contacto, anticipacion_cancelacion_horas';
 
 export const buscarEmpresaPorCodigo = async (db: Consultable, codigo: string) =>
   (
