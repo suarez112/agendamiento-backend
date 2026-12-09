@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { INTERVALOS_MINUTOS } from '../citas/disponibilidad.js';
 import { departamentoOficial, municipioOficial } from '../ubicaciones/ubicaciones.js';
 import { esZonaValida, zonaCanonica } from '../../shared/zonaHoraria.js';
-import { normalizarTelefono, TELEFONO_INVALIDO } from '../../shared/telefonos.js';
+import { normalizarTelefonoDeNegocio, TELEFONO_INVALIDO } from '../../shared/telefonos.js';
 import { esquemaHorario } from './horario.js';
 
 // Perfil de la empresa: lo usan el registro y la edición del administrador.
@@ -63,7 +63,7 @@ const perfil = {
   horario: esquemaHorario,
   nombreAdministradora: texto('nombre de la administradora', 120),
   // WhatsApp de contacto (opcional). Se valida y se guarda en E.164 (ver conWhatsappNormalizado).
-  // Sin código de país se usa "indicativoWhatsapp" y, si tampoco llega, Colombia (57).
+  // Sin código de país se usa "indicativoWhatsapp" y, si tampoco llega, el del país del negocio (CO → 57, VE → 58).
   whatsappContacto: z.union([z.string().trim().max(30, TELEFONO_INVALIDO), z.null()]).optional(),
   indicativoWhatsapp: z.union([z.string(), z.number()]).optional(),
   numeroEmpleados: z
@@ -118,23 +118,58 @@ export const conUbicacionValida = <T extends z.ZodType<ConUbicacion>>(esquema: T
       return { ...d, ...(ubicacionOficial({ departamento: d.departamento, ciudad: d.ciudad }) as object) };
     });
 
-// Deja el WhatsApp de contacto en E.164 ('' o null = sin WhatsApp) o responde 400 si no es válido.
+// Indicativo del WhatsApp: solo dígitos (1 a 4); undefined si no llegó; null si no es válido
+const indicativoWhatsappValido = (v: string | number | undefined) => {
+  if (v === undefined) return undefined;
+  const digitos = String(v).replace(/\D/g, '');
+  return /^\d{1,4}$/.test(digitos) ? digitos : null;
+};
+
+// Registro: deja el WhatsApp de contacto en E.164 ('' o null = sin WhatsApp) o responde 400 si no es válido.
+// Sin "+" ni "indicativoWhatsapp" se usa el indicativo del país del negocio ("pais" del registro).
 // Quita "indicativoWhatsapp": solo sirve para convertir el número.
-export const conWhatsappNormalizado = <T extends z.ZodType<{ whatsappContacto?: string | null; indicativoWhatsapp?: string | number }>>(
+export const conWhatsappNormalizado = <
+  T extends z.ZodType<{ whatsappContacto?: string | null; indicativoWhatsapp?: string | number; pais: string }>,
+>(
   esquema: T,
 ) =>
   esquema.transform((d, ctx) => {
     const { indicativoWhatsapp, ...resto } = d;
     if (resto.whatsappContacto === undefined) return resto;
     if (resto.whatsappContacto === null || resto.whatsappContacto === '') return { ...resto, whatsappContacto: null };
-    const indicativo = String(indicativoWhatsapp ?? '57').replace(/\D/g, '');
-    const numero = /^\d{1,4}$/.test(indicativo) ? normalizarTelefono(resto.whatsappContacto, indicativo) : null;
+    const indicativo = indicativoWhatsappValido(indicativoWhatsapp);
+    const numero = indicativo === null ? null : normalizarTelefonoDeNegocio(resto.whatsappContacto, indicativo, resto.pais);
     if (!numero) {
       ctx.addIssue({ code: 'custom', message: TELEFONO_INVALIDO, path: ['whatsappContacto'] });
       return z.NEVER;
     }
     return { ...resto, whatsappContacto: numero.telefono };
   });
+
+// Edición: el país está guardado en el negocio, así que el número se pasa a E.164 en el servicio
+// (ver whatsappDeNegocio). Aquí solo se valida el indicativo y '' queda como null (sin WhatsApp).
+export const conWhatsappSinConvertir = <
+  T extends z.ZodType<{ whatsappContacto?: string | null; indicativoWhatsapp?: string | number }>,
+>(
+  esquema: T,
+) =>
+  esquema.transform((d, ctx) => {
+    const { indicativoWhatsapp, ...resto } = d;
+    if (resto.whatsappContacto === undefined) return { ...resto, indicativoWhatsapp: undefined };
+    if (resto.whatsappContacto === null || resto.whatsappContacto === '') {
+      return { ...resto, whatsappContacto: null, indicativoWhatsapp: undefined };
+    }
+    const indicativo = indicativoWhatsappValido(indicativoWhatsapp);
+    if (indicativo === null) {
+      ctx.addIssue({ code: 'custom', message: TELEFONO_INVALIDO, path: ['whatsappContacto'] });
+      return z.NEVER;
+    }
+    return { ...resto, indicativoWhatsapp: indicativo };
+  });
+
+// WhatsApp de contacto en E.164 con el país guardado del negocio; null si no es válido
+export const whatsappDeNegocio = (whatsapp: string, indicativo: string | undefined, pais: string | null) =>
+  normalizarTelefonoDeNegocio(whatsapp, indicativo, pais)?.telefono ?? null;
 
 export const esquemaPerfilEmpresa = z.object(perfil, { error: 'Envía los datos de la empresa' });
 
@@ -171,7 +206,7 @@ const PRECISION_CON_COORDENADAS = 'Envía la precisión de la ubicación junto c
 
 // Edición: todos los campos son opcionales, pero debe venir al menos uno.
 // Campos como id, estado de la suscripción o fin de la prueba se ignoran.
-export const esquemaActualizarEmpresa = conWhatsappNormalizado(conUbicacionValida(
+export const esquemaActualizarEmpresa = conWhatsappSinConvertir(conUbicacionValida(
   esquemaPerfilEmpresa
     .extend({
       anticipacionCancelacionHoras: z

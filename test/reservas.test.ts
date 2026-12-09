@@ -204,7 +204,7 @@ describe('validación de entradas de una reserva', () => {
     for (const telefono of ['1234', '3444444444', 'abcdefghij', '0'.repeat(16), '300 123']) {
       const r = await reservar(ctx, { hora: '03:00 PM', telefono });
       assert.equal(r.estado, 400, telefono);
-      assert.match(r.json.error, /^El número de teléfono no es válido/, telefono);
+      assert.match(r.json.error, /^Número de teléfono no válido$/, telefono);
     }
     assert.equal((await ctx.pool.query('SELECT count(*)::int AS n FROM citas')).rows[0].n, citas);
   });

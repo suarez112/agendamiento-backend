@@ -114,6 +114,8 @@ describe('zona horaria del negocio (API)', () => {
         hora,
         nombre: 'Cliente Zona',
         telefono,
+        // Clientes con celular colombiano: el indicativo va explícito (sin él se usaría el del país del negocio)
+        indicativo: '57',
         aceptaPoliticaDatos: true,
         aceptaTerminos: true,
       },

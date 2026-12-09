@@ -2,10 +2,11 @@ import type pg from 'pg';
 import { esCodigoReservado, MENSAJE_CODIGO_RESERVADO } from '../../config/codigosReservados.js';
 import { CODIGO_PG, enTransaccion, esErrorPg } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
+import { TELEFONO_INVALIDO } from '../../shared/telefonos.js';
 import { registro } from '../../shared/registro.js';
 import type { Sesion } from '../auth/auth.servicio.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
-import { type CambiosEmpresa, ubicacionOficial } from './empresas.esquemas.js';
+import { type CambiosEmpresa, ubicacionOficial, whatsappDeNegocio } from './empresas.esquemas.js';
 import * as repositorio from './empresas.repositorio.js';
 import { enlacePublico } from './enlace.js';
 import { marcarPaso } from './guia.js';
@@ -140,7 +141,7 @@ export const crearServicioEmpresas = ({
     // 6-10 Pro); un plan cuyo cupo no alcanza para el equipo activo se rechaza. Fuera de
     // la prueba es solo informativo: el plan lo cambia el pago. El UPDATE bloquea la
     // fila de la empresa, así que un integrante nuevo creado a la vez espera.
-    async actualizarPerfil(empresaId: string, { horario, ...cambios }: CambiosEmpresa, urlBase: string) {
+    async actualizarPerfil(empresaId: string, { horario, indicativoWhatsapp, ...cambios }: CambiosEmpresa, urlBase: string) {
       const perfil = await enTransaccion(pool, async (tx) => {
         const actual = await repositorio.buscarPerfilEmpresa(tx, empresaId);
         if (!actual) return undefined;
@@ -153,6 +154,12 @@ export const crearServicioEmpresas = ({
           const ubicacion = ubicacionOficial({ departamento: cambios.departamento, ciudad: cambios.ciudad });
           if (typeof ubicacion === 'string') throw errores.solicitudInvalida(ubicacion);
           Object.assign(cambios, ubicacion);
+        }
+        // WhatsApp de contacto: sin "+" ni indicativo, con el indicativo del país del negocio (CO → 57, VE → 58)
+        if (typeof cambios.whatsappContacto === 'string') {
+          const whatsapp = whatsappDeNegocio(cambios.whatsappContacto, indicativoWhatsapp, actual.pais);
+          if (!whatsapp) throw errores.solicitudInvalida(TELEFONO_INVALIDO);
+          cambios.whatsappContacto = whatsapp;
         }
         // Las citas guardan la fecha y la hora locales del negocio: con la zona cambiada
         // quedarían en otro instante. Hay que dejar sin citas pendientes antes de cambiarla.

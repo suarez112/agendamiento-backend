@@ -1,14 +1,24 @@
-import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
+import { type CountryCode, getCountryCallingCode, parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import { z } from 'zod';
 
 // Teléfonos en formato E.164 (ej. +573162781393), con la librería libphonenumber-js
 // (metadatos completos, para validar los rangos reales de cada país).
 
-export const TELEFONO_INVALIDO =
-  'El número de teléfono no es válido. Revisa el número y el indicativo del país (ej. 3001234567 para Colombia).';
+export const TELEFONO_INVALIDO = 'Número de teléfono no válido';
 
-// Indicativo que se asume cuando el número no trae el código de país
+// Indicativo que se asume cuando el número no trae el código de país y no hay un negocio de contexto
 export const INDICATIVO_COLOMBIA = '57';
+
+// Indicativo del país de un negocio (código ISO alfa-2: CO → 57, VE → 58). Un país que la
+// librería no conoce, o ninguno, usa el de Colombia (57).
+export const indicativoDePais = (pais: string | null | undefined): string => {
+  if (!pais) return INDICATIVO_COLOMBIA;
+  try {
+    return getCountryCallingCode(pais.toUpperCase() as CountryCode);
+  } catch {
+    return INDICATIVO_COLOMBIA;
+  }
+};
 
 export type TelefonoNormalizado = { telefono: string; indicativo: string };
 
@@ -34,13 +44,14 @@ export const normalizarTelefono = (
   return null;
 };
 
-// Para esquemas con "telefono" (texto) e "indicativo" (opcional): deja el teléfono en
-// E.164 y el indicativo que corresponde a ese número, o responde 400 si no es válido.
+// Para esquemas sin negocio de contexto (cuenta de cliente) con "telefono" (texto) e "indicativo"
+// (opcional, por defecto 57): deja el teléfono en E.164 y el indicativo que corresponde a ese
+// número, o responde 400 si no es válido.
 export const conTelefonoNormalizado = <T extends { telefono?: string; indicativo?: string }>(
   datos: T,
   ctx: z.RefinementCtx,
-): T => {
-  if (datos.telefono === undefined) return datos;
+): Omit<T, 'indicativo'> & { indicativo: string } => {
+  if (datos.telefono === undefined) return { ...datos, indicativo: datos.indicativo ?? INDICATIVO_COLOMBIA };
   const normalizado = normalizarTelefono(datos.telefono, datos.indicativo);
   if (!normalizado) {
     ctx.addIssue({ code: 'custom', message: TELEFONO_INVALIDO, path: ['telefono'] });
@@ -48,6 +59,14 @@ export const conTelefonoNormalizado = <T extends { telefono?: string; indicativo
   }
   return { ...datos, ...normalizado };
 };
+
+// Teléfono dentro de un negocio (citas, WhatsApp del negocio): sin "+" ni indicativo enviado se usa
+// el indicativo del país del negocio. null = inválido.
+export const normalizarTelefonoDeNegocio = (
+  telefono: string,
+  indicativo: string | undefined,
+  pais: string | null | undefined,
+): TelefonoNormalizado | null => normalizarTelefono(telefono, indicativo ?? indicativoDePais(pais));
 
 // Un teléfono ya guardado en E.164 (los que no se pudieron convertir no empiezan con "+")
 export const esE164 = (telefono: string | null | undefined): telefono is string =>

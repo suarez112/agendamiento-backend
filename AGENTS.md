@@ -422,7 +422,7 @@ Ambos se envían como `Authorization: Bearer <token>`.
 
 **Códigos reservados** (`src/config/codigosReservados.ts`, lista única en mayúsculas; no distingue mayúsculas): el enlace público es `<ENLACE_PUBLICO_BASE>/<CÓDIGO>`, en el mismo sitio que las pantallas de la app, así que un negocio no puede llamarse como una de ellas. La lista sale de las rutas de la app (`login`, `registro`, `admin`, `panel`, `superadmin`, `cliente`, `ayuda`, `pqrs`, `terminos`, `legales`, `pagar`…; las que llevan guion, sin él: `acerca-de` → `ACERCADE`), de `public/` y de palabras del sistema (`api`, `planes`, `pagos`, `soporte`, `uploads`…). El registro de empresa y `PATCH /admin/empresa` responden **400** `Ese código está reservado por la plataforma y no se puede usar. Elige otro.` Solo se rechaza al registrar o al **cambiar** el código: un negocio que ya tenía uno hoy reservado lo conserva y puede seguir editando "Mi negocio". Para revisar negocios existentes: `SELECT id, nombre, codigo_acceso FROM empresas WHERE upper(codigo_acceso) IN (…lista…)`.
 
-**GET `/api/v1/ubicaciones`**: público. **200** `[{ "codigo": "68", "nombre": "SANTANDER", "municipios": [{ "codigo": "68001", "nombre": "BUCARAMANGA" }, …] }, …]`: los 33 departamentos (incluye `BOGOTÁ, D.C.`) y sus 1122 municipios, ordenados por nombre. Envía `nombre` tal cual en el registro. La respuesta se puede guardar en caché un día.
+**GET `/api/v1/ubicaciones`**: público. **200** `[{ "codigo": "68", "nombre": "SANTANDER", "municipios": [{ "codigo": "68001", "nombre": "BUCARAMANGA" }, …] }, …]`: los 33 departamentos (incluye `BOGOTÁ, D.C.`) y sus 1122 municipios, ordenados por nombre. Envía `nombre` tal cual en el registro. La respuesta se puede guardar en caché un día. `?pais=` es opcional: sin él o con `CO` responde la lista de siempre; con otro país (ej. `?pais=VE`) responde **200** `[]`, porque solo hay lista para Colombia (en otros países el departamento y la ciudad se escriben a mano).
 
 **POST `/api/v1/cuentas/registro/cliente`**: crea una cuenta de cliente (sin empresa). Es opcional: se puede seguir reservando como invitado.
 
@@ -915,7 +915,7 @@ Errores: **400** `El campo "desde" es obligatorio`, `El campo "desde" debe ser u
 
 ### WhatsApp de contacto del negocio
 
-- `empresas.whatsapp_contacto` (opcional, E.164). Se envía como `whatsappContacto` en `POST /cuentas/registro/empresa` y en `PATCH /admin/empresa` (con `indicativoWhatsapp` opcional, por defecto 57), con las reglas de "Teléfonos (formato E.164)"; inválido → **400** `El número de teléfono no es válido…`. `""` o `null` lo quita.
+- `empresas.whatsapp_contacto` (opcional, E.164). Se envía como `whatsappContacto` en `POST /cuentas/registro/empresa` y en `PATCH /admin/empresa` (con `indicativoWhatsapp` opcional; sin él, el del país del negocio: CO → 57, VE → 58), con las reglas de "Teléfonos (formato E.164)"; inválido → **400** `Número de teléfono no válido`. En el registro el país es el `pais` enviado; en `PATCH /admin/empresa`, el guardado del negocio. `""` o `null` lo quita.
 - Se devuelve como `whatsappContacto` y `whatsappUrl` (`https://wa.me/<número sin +>`, `null` si no hay) en `GET`/`PATCH /admin/empresa`, `GET /empresas/perfil/:codigo` y `empresa` de `/empresas/validar/:codigo`.
 
 ### Tarifas (`/api/v1/superadmin/tarifas`)
@@ -1193,9 +1193,9 @@ Para decidir precios con datos: un resumen por negocio y mes (tabla `uso_mensual
 
 ### Teléfonos (formato E.164)
 
-- Todos los teléfonos que recibe el backend (reservas `POST /citas` y cuentas de cliente `POST /cuentas/registro/cliente`) se validan y normalizan con **libphonenumber-js** (`src/shared/telefonos.ts`) y se guardan en **E.164** (`+573162781393`, máx. 16 caracteres). El equipo no tiene teléfono.
-- Se acepta el número como lo escriba la persona: con espacios o guiones, con `+` y código de país (`+57 316 278 1393`), con el indicativo pegado (`573162781393`) o sin código de país; **sin código de país se usa `indicativo`, y si no llega, Colombia (57)**. El `indicativo` que se guarda y se devuelve es el del número.
-- Inválido → **400** `El número de teléfono no es válido. Revisa el número y el indicativo del país (ej. 3001234567 para Colombia).`
+- Todos los teléfonos que recibe el backend (reservas `POST /citas`, citas del panel `POST /citas/panel`, WhatsApp del negocio y cuentas de cliente `POST /cuentas/registro/cliente`) se validan y normalizan con **libphonenumber-js** (`src/shared/telefonos.ts`) y se guardan en **E.164** (`+573162781393`, máx. 16 caracteres). El equipo no tiene teléfono.
+- Se acepta el número como lo escriba la persona: con espacios o guiones, con `+` y código de país (`+57 316 278 1393`), con el indicativo pegado (`573162781393`) o sin código de país; **sin código de país se usa `indicativo`; si no llega, el del país del negocio cuando hay uno de contexto (citas y WhatsApp del negocio: `empresas.pais`, CO → 57, VE → 58, `indicativoDePais` en `src/shared/telefonos.ts`) y Colombia (57) donde no lo hay (registro de cliente)**. En Venezuela también se acepta el 0 inicial (`0414 123 4567` → `+584141234567`). Un número con `+` nunca cambia. El `indicativo` que se guarda y se devuelve es el del número. En las citas la conversión se hace en el servicio (necesita el país del negocio), no en el esquema zod.
+- Inválido → **400** `Número de teléfono no válido`
 - Unicidad: único **por negocio** en los clientes de cada empresa y **único global** entre las cuentas de cliente (**409** con el mensaje genérico de cuenta repetida). En las demás tablas no es único global.
 - Los teléfonos guardados antes de la migración 011 que no se pudieron convertir siguen en la base con solo sus dígitos (no empiezan con `+`); ver la migración 011 en "Base de datos y entorno".
 

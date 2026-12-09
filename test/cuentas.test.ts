@@ -331,7 +331,7 @@ describe('cuentas de cliente y login', () => {
     }
     const telefono = await registrarCliente(ctx, 'nuevo@correo.com', CLAVE_CLIENTE, { telefono: '1234' });
     assert.equal(telefono.estado, 400);
-    assert.match(telefono.json.error, /^El número de teléfono no es válido/);
+    assert.match(telefono.json.error, /^Número de teléfono no válido$/);
     const sinAceptar = await registrarCliente(ctx, 'nuevo@correo.com', CLAVE_CLIENTE, { aceptaTerminos: false });
     assert.deepEqual(sinAceptar.json, { error: DEBE_ACEPTAR });
     const sinNombre = await registrarCliente(ctx, 'nuevo@correo.com', CLAVE_CLIENTE, { nombre: undefined });

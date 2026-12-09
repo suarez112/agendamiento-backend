@@ -55,8 +55,11 @@ const LISTA = DEPARTAMENTOS.map((d) => ({
 
 export const crearRutasUbicaciones = () => {
   const rutas = Router();
-  rutas.get('/', (_req, res) => {
-    res.set('Cache-Control', 'public, max-age=86400').json(LISTA);
+  // Solo hay lista para Colombia. "?pais=" es opcional: sin él o con CO responde la lista de siempre;
+  // con otro país responde [] (departamento y ciudad se escriben a mano, ver conUbicacionValida).
+  rutas.get('/', (req, res) => {
+    const pais = typeof req.query.pais === 'string' ? req.query.pais.trim().toUpperCase() : '';
+    res.set('Cache-Control', 'public, max-age=86400').json(pais === '' || pais === 'CO' ? LISTA : []);
   });
   return rutas;
 };
