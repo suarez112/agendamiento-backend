@@ -271,6 +271,17 @@ describe('lista oficial de Venezuela (datos)', () => {
     assert.equal(municipioOficial('Vargas', 'Vargas', 'VE'), 'VARGAS', 'el estado Vargas hoy es La Guaira');
     assert.equal(departamentoOficial('Vargas', 'VE'), 'LA GUAIRA');
   });
+
+  test('Ortiz (Guárico) se guarda sin tilde, como la fuente oficial, y "Ortíz" sigue reconocido', () => {
+    assert.equal(municipioOficial('Guárico', 'Ortiz', 'VE'), 'ORTIZ');
+    assert.equal(municipioOficial('guarico', 'Ortíz', 'VE'), 'ORTIZ');
+    assert.equal(municipioOficial('Guárico', 'ORTÍZ', 'VE'), 'ORTIZ');
+  });
+
+  test('Sir Arthur Mc Gregor (Anzoátegui) conserva el nombre de la fuente y "Sir Artur McGregor" es alias', () => {
+    assert.equal(municipioOficial('Anzoátegui', 'Sir Arthur Mc Gregor', 'VE'), 'SIR ARTHUR MC GREGOR');
+    assert.equal(municipioOficial('Anzoátegui', 'Sir Artur McGregor', 'VE'), 'SIR ARTHUR MC GREGOR');
+  });
 });
 
 describe('ubicación oficial de Venezuela en el registro y en Mi negocio (API)', () => {

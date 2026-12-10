@@ -15,7 +15,6 @@
 //   1118: "Piritu" → "Píritu" (tilde)
 //   1122: "Tocopero" → "Tocópero" (tilde)
 //   1201: "Camaguan" → "Camaguán" (tilde)
-//   1210: "Ortiz" → "Ortíz" (tilde)
 //   1305: "Moran" → "Morán" (tilde)
 //   1410: "Julio Cesar Sala" → "Julio César Salas" (letras)
 //   1611: "Santa Babara" → "Santa Bárbara" (letras)
@@ -245,7 +244,7 @@ export const ENTIDADES_VENEZUELA: Departamento[] = [
       ["1207","JULIÁN MELLADO"],
       ["1206","LAS MERCEDES"],
       ["1205","LEONARDO INFANTE"],
-      ["1210","ORTÍZ"],
+      ["1210","ORTIZ"],
       ["1215","PEDRO ZARAZA"],
       ["1204","SAN GERÓNIMO DE GUAYABAL"],
       ["1213","SAN JOSÉ DE GUARIBE"],
