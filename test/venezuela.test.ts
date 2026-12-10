@@ -214,10 +214,12 @@ describe('negocio de Venezuela (API)', () => {
     assert.equal(r.estado, 201, r.texto);
     assert.equal(r.json.usuario.telefono, '+573100000555');
     assert.equal(r.json.usuario.indicativo, '57');
-    // Con su sesión, la reserva en un negocio de VE usa el teléfono de la cuenta, tal cual
+    // Con su sesión, la reserva en un negocio de VE usa el teléfono de la cuenta, tal cual:
+    // el del cuerpo (aunque sea inválido) no se mira
     const cita = await reservar(caracas, '01:00 PM', 'ignorado', {}, r.json.token);
-    assert.equal(cita.estado, 400, 'un teléfono inválido en el cuerpo se rechaza aunque se use el de la cuenta, como antes');
-    const ok = await reservar(caracas, '01:00 PM', '4141112233', {}, r.json.token);
+    assert.equal(cita.estado, 201, cita.texto);
+    assert.equal(cita.json.cita.telefono, '+573100000555');
+    const ok = await reservar(caracas, '02:00 PM', '4141112233', {}, r.json.token);
     assert.equal(ok.estado, 201, ok.texto);
     assert.equal(ok.json.cita.telefono, '+573100000555');
     assert.equal(ok.json.cita.indicativo, '57');

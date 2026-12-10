@@ -95,8 +95,9 @@ export const crearServicioCitas = ({
     // Los datos de la cuenta mandan; una cuenta antigua sin nombre o teléfono (o con un
     // teléfono que no se pudo pasar a E.164) usa los del cuerpo, ya normalizados
     const nombre = cuenta?.nombre ?? datos.nombre;
-    const delCuerpo = await telefonoDelCuerpo(pool, empresaId, datos);
     const telefonoCuenta = cuenta && esE164(cuenta.telefono) ? cuenta.telefono : null;
+    // El del cuerpo solo se mira (y puede rechazar la reserva) si no hay un teléfono válido de la cuenta
+    const delCuerpo = telefonoCuenta ? undefined : await telefonoDelCuerpo(pool, empresaId, datos);
     const telefono = telefonoCuenta ?? delCuerpo?.telefono;
     const indicativo = telefonoCuenta
       ? cuenta?.indicativo || (normalizarTelefono(telefonoCuenta)?.indicativo ?? '')
