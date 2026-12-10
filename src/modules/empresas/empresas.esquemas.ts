@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { INTERVALOS_MINUTOS } from '../citas/disponibilidad.js';
-import { departamentoOficial, municipioOficial } from '../ubicaciones/ubicaciones.js';
+import { departamentoOficial, municipioOficial, tieneListaOficial } from '../ubicaciones/ubicaciones.js';
 import { esZonaValida, zonaCanonica } from '../../shared/zonaHoraria.js';
 import { normalizarTelefonoDeNegocio, TELEFONO_INVALIDO } from '../../shared/telefonos.js';
 import { esquemaHorario } from './horario.js';
@@ -92,15 +92,24 @@ export const esquemaZonaHoraria = z
   .refine(esZonaValida, MENSAJE_ZONA)
   .transform(zonaCanonica);
 
-// Con el país en Colombia, el departamento debe ser de Colombia y la ciudad un municipio de ese
-// departamento (lista DIVIPOLA del DANE) y se guardan con el nombre oficial. Con otro país
-// se guardan tal cual. Si no llega el país (edición), solo se exige enviar los dos juntos:
-// el servicio la valida con el país del negocio (ver ubicacionOficial).
-export const ubicacionOficial = (d: { departamento: string; ciudad: string }): string | { departamento: string; ciudad: string } => {
-  if (!departamentoOficial(d.departamento)) return 'El departamento no es un departamento de Colombia';
-  if (!municipioOficial(d.departamento, d.ciudad)) return 'La ciudad no es un municipio de ese departamento';
-  return { departamento: departamentoOficial(d.departamento)!, ciudad: municipioOficial(d.departamento, d.ciudad)! };
+// Con un país que tiene lista oficial (Colombia: DIVIPOLA del DANE; Venezuela: INE), el departamento
+// (o estado) debe ser de esa lista y la ciudad un municipio de él, y se guardan con el nombre oficial.
+// Con otro país se guardan tal cual. Si no llega el país (edición), solo se exige enviar los dos
+// juntos: el servicio la valida con el país del negocio (ver ubicacionOficial).
+export const ubicacionOficial = (
+  d: { departamento: string; ciudad: string },
+  pais = 'CO',
+): string | { departamento: string; ciudad: string } => {
+  const colombia = pais.trim().toUpperCase() === 'CO';
+  const departamento = departamentoOficial(d.departamento, pais);
+  if (!departamento) return colombia ? 'El departamento no es un departamento de Colombia' : 'El estado no está en la lista oficial';
+  const ciudad = municipioOficial(d.departamento, d.ciudad, pais);
+  if (!ciudad) return colombia ? 'La ciudad no es un municipio de ese departamento' : 'La ciudad no es un municipio de ese estado';
+  return { departamento, ciudad };
 };
+
+const validarConLista = (d: ConUbicacion): d is ConUbicacion & { departamento: string; ciudad: string; pais: string } =>
+  d.departamento !== undefined && d.ciudad !== undefined && d.pais !== undefined && tieneListaOficial(d.pais);
 
 export const conUbicacionValida = <T extends z.ZodType<ConUbicacion>>(esquema: T) =>
   esquema
@@ -108,14 +117,14 @@ export const conUbicacionValida = <T extends z.ZodType<ConUbicacion>>(esquema: T
       if (d.departamento === undefined && d.ciudad === undefined) return;
       if (d.departamento === undefined || d.ciudad === undefined) {
         ctx.addIssue({ code: 'custom', message: 'Envía el departamento y la ciudad juntos' });
-      } else if (d.pais === 'CO') {
-        const r = ubicacionOficial({ departamento: d.departamento, ciudad: d.ciudad });
+      } else if (validarConLista(d)) {
+        const r = ubicacionOficial(d, d.pais);
         if (typeof r === 'string') ctx.addIssue({ code: 'custom', message: r });
       }
     })
     .transform((d) => {
-      if (d.pais !== 'CO' || d.departamento === undefined || d.ciudad === undefined) return d;
-      return { ...d, ...(ubicacionOficial({ departamento: d.departamento, ciudad: d.ciudad }) as object) };
+      if (!validarConLista(d)) return d;
+      return { ...d, ...(ubicacionOficial(d, d.pais) as object) };
     });
 
 // Indicativo del WhatsApp: solo dígitos (1 a 4); undefined si no llegó; null si no es válido

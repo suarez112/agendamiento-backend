@@ -7,6 +7,7 @@ import { registro } from '../../shared/registro.js';
 import type { Sesion } from '../auth/auth.servicio.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
 import { type CambiosEmpresa, ubicacionOficial, whatsappDeNegocio } from './empresas.esquemas.js';
+import { tieneListaOficial } from '../ubicaciones/ubicaciones.js';
 import * as repositorio from './empresas.repositorio.js';
 import { enlacePublico } from './enlace.js';
 import { marcarPaso } from './guia.js';
@@ -150,9 +151,9 @@ export const crearServicioEmpresas = ({
         if (cambios.codigoAcceso !== undefined && cambios.codigoAcceso !== actual.codigo_acceso && esCodigoReservado(cambios.codigoAcceso)) {
           throw errores.solicitudInvalida(MENSAJE_CODIGO_RESERVADO);
         }
-        // En Colombia el departamento y la ciudad deben ser los oficiales (DIVIPOLA)
-        if (actual.pais === 'CO' && cambios.departamento !== undefined && cambios.ciudad !== undefined) {
-          const ubicacion = ubicacionOficial({ departamento: cambios.departamento, ciudad: cambios.ciudad });
+        // Con lista oficial (Colombia: DIVIPOLA; Venezuela: INE) el departamento y la ciudad deben ser los oficiales
+        if (tieneListaOficial(actual.pais) && cambios.departamento !== undefined && cambios.ciudad !== undefined) {
+          const ubicacion = ubicacionOficial({ departamento: cambios.departamento, ciudad: cambios.ciudad }, actual.pais);
           if (typeof ubicacion === 'string') throw errores.solicitudInvalida(ubicacion);
           Object.assign(cambios, ubicacion);
         }

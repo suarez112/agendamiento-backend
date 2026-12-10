@@ -3,6 +3,8 @@ import { after, before, describe, test } from 'node:test';
 import { hoyEn, sumarDiasAFecha } from '../src/shared/zonaHoraria.js';
 import { indicativoDePais, normalizarTelefonoDeNegocio, TELEFONO_INVALIDO } from '../src/shared/telefonos.js';
 import { type Contexto, iniciar, pedir, registrarCliente, registrarEmpresa, CLAVE_CLIENTE } from './apoyo/servidor.js';
+import { departamentoOficial, municipioOficial } from '../src/modules/ubicaciones/ubicaciones.js';
+import { ENTIDADES_VENEZUELA } from '../src/modules/ubicaciones/venezuela.js';
 
 const CARACAS = 'America/Caracas';
 
@@ -84,7 +86,7 @@ describe('negocio de Venezuela (API)', () => {
   });
   after(() => ctx.cerrar());
 
-  test('registro con país VE: ubicación como texto libre, zona America/Caracas y WhatsApp con +58', async () => {
+  test('registro con país VE: ubicación oficial (Caracas = Libertador), zona America/Caracas y WhatsApp con +58', async () => {
     const { rows } = await ctx.pool.query(
       'SELECT pais, zona_horaria, departamento, ciudad, whatsapp_contacto FROM empresas WHERE id = $1',
       [caracas.id],
@@ -92,8 +94,8 @@ describe('negocio de Venezuela (API)', () => {
     assert.deepEqual(rows[0], {
       pais: 'VE',
       zona_horaria: CARACAS,
-      departamento: 'Distrito Capital',
-      ciudad: 'Caracas',
+      departamento: 'DISTRITO CAPITAL',
+      ciudad: 'LIBERTADOR',
       whatsapp_contacto: '+584141234567',
     });
     const perfil = await pedir(ctx, '/api/v1/admin/empresa', { token: caracas.token });
@@ -221,14 +223,115 @@ describe('negocio de Venezuela (API)', () => {
     assert.equal(ok.json.cita.indicativo, '57');
   });
 
-  test('GET /ubicaciones: igual para Colombia y [] para otro país', async () => {
+  test('GET /ubicaciones: igual para Colombia, la lista oficial para VE y [] para otro país', async () => {
     const todas = await pedir(ctx, '/api/v1/ubicaciones');
     const co = await pedir(ctx, '/api/v1/ubicaciones?pais=co');
     assert.equal(todas.estado, 200);
     assert.equal(todas.json.length, 33);
+    assert.equal(todas.json.reduce((n: number, d: { municipios: unknown[] }) => n + d.municipios.length, 0), 1122);
     assert.deepEqual(co.json, todas.json);
-    const ve = await pedir(ctx, '/api/v1/ubicaciones?pais=VE');
+    const ve = await pedir(ctx, '/api/v1/ubicaciones?pais=ve');
     assert.equal(ve.estado, 200);
-    assert.deepEqual(ve.json, []);
+    assert.deepEqual(ve.json, ENTIDADES_VENEZUELA.map((e) => ({
+      codigo: e.codigo,
+      nombre: e.nombre,
+      municipios: e.municipios.map(([codigo, nombre]) => ({ codigo, nombre })),
+    })));
+    const mx = await pedir(ctx, '/api/v1/ubicaciones?pais=MX');
+    assert.equal(mx.estado, 200);
+    assert.deepEqual(mx.json, []);
+  });
+});
+
+describe('lista oficial de Venezuela (datos)', () => {
+  test('24 entidades federales (23 estados y el Distrito Capital) y 335 municipios, sin repetir códigos', () => {
+    assert.equal(ENTIDADES_VENEZUELA.length, 24);
+    assert.ok(ENTIDADES_VENEZUELA.some((e) => e.nombre === 'DISTRITO CAPITAL'));
+    assert.ok(!ENTIDADES_VENEZUELA.some((e) => e.nombre === 'DEPENDENCIAS FEDERALES'));
+    const municipios = ENTIDADES_VENEZUELA.flatMap((e) => e.municipios);
+    assert.equal(municipios.length, 335);
+    assert.equal(new Set(municipios.map(([codigo]) => codigo)).size, 335);
+    assert.equal(new Set(ENTIDADES_VENEZUELA.map((e) => e.codigo)).size, 24);
+    for (const e of ENTIDADES_VENEZUELA) {
+      assert.equal(e.nombre, e.nombre.toLocaleUpperCase('es'), e.nombre);
+      for (const [codigo, nombre] of e.municipios) {
+        assert.ok(codigo.startsWith(e.codigo), `${codigo} pertenece a ${e.codigo}`);
+        assert.equal(nombre, nombre.toLocaleUpperCase('es'), nombre);
+      }
+    }
+  });
+
+  test('búsqueda sin mayúsculas ni tildes, con el municipio dentro de su estado', () => {
+    assert.equal(departamentoOficial('tachira', 'VE'), 'TÁCHIRA');
+    assert.equal(municipioOficial('Táchira', 'san cristobal', 've'), 'SAN CRISTÓBAL');
+    assert.equal(municipioOficial('Zulia', 'San Cristóbal', 'VE'), undefined, 'San Cristóbal no es del Zulia');
+    assert.equal(departamentoOficial('Santander', 'VE'), undefined, 'un departamento de Colombia no es un estado');
+    assert.equal(departamentoOficial('Zulia'), undefined, 'sin país sigue siendo Colombia');
+    assert.equal(municipioOficial('Distrito Capital', 'Caracas', 'VE'), 'LIBERTADOR');
+    assert.equal(municipioOficial('Vargas', 'Vargas', 'VE'), 'VARGAS', 'el estado Vargas hoy es La Guaira');
+    assert.equal(departamentoOficial('Vargas', 'VE'), 'LA GUAIRA');
+  });
+});
+
+describe('ubicación oficial de Venezuela en el registro y en Mi negocio (API)', () => {
+  let ctx: Contexto;
+  before(async () => {
+    ctx = await iniciar();
+  });
+  after(() => ctx.cerrar());
+
+  const ubicacion = async (id: string) =>
+    (await ctx.pool.query('SELECT departamento, ciudad FROM empresas WHERE id = $1', [id])).rows[0];
+
+  test('estado y municipio válidos: se guarda el nombre oficial', async () => {
+    const r = await registrarEmpresa(ctx, { correo: 'veu1@central.co', pais: 'VE', departamento: 'Zulia', ciudad: 'Maracaibo' });
+    assert.equal(r.estado, 201, r.texto);
+    assert.deepEqual(await ubicacion(r.json.empresa.id), { departamento: 'ZULIA', ciudad: 'MARACAIBO' });
+  });
+
+  test('otra mayúscula o sin tilde: se guarda el nombre oficial', async () => {
+    const r = await registrarEmpresa(ctx, { correo: 'veu2@central.co', pais: 've', departamento: 'tÁchira', ciudad: 'SAN cristobal' });
+    assert.equal(r.estado, 201, r.texto);
+    assert.deepEqual(await ubicacion(r.json.empresa.id), { departamento: 'TÁCHIRA', ciudad: 'SAN CRISTÓBAL' });
+  });
+
+  test('municipio de otro estado o estado que no existe: 400 con mensaje neutro', async () => {
+    const otroEstado = await registrarEmpresa(ctx, { correo: 'veu3@central.co', pais: 'VE', departamento: 'Zulia', ciudad: 'San Cristóbal' });
+    assert.equal(otroEstado.estado, 400, otroEstado.texto);
+    assert.deepEqual(otroEstado.json, { error: 'La ciudad no es un municipio de ese estado' });
+    const sinEstado = await registrarEmpresa(ctx, { correo: 'veu4@central.co', pais: 'VE', departamento: 'Santander', ciudad: 'Bucaramanga' });
+    assert.equal(sinEstado.estado, 400, sinEstado.texto);
+    assert.deepEqual(sinEstado.json, { error: 'El estado no está en la lista oficial' });
+    assert.doesNotMatch(otroEstado.json.error + sinEstado.json.error, /Colombia/);
+  });
+
+  test('Mi negocio de VE: valida con la lista y guarda el nombre oficial', async () => {
+    const r = await registrarEmpresa(ctx, { correo: 'veu5@central.co', pais: 'VE', departamento: 'Lara', ciudad: 'Iribarren' });
+    assert.equal(r.estado, 201, r.texto);
+    const token = r.json.token;
+    const mal = await pedir(ctx, '/api/v1/admin/empresa', { method: 'PATCH', token, body: { departamento: 'Lara', ciudad: 'Maracaibo' } });
+    assert.equal(mal.estado, 400, mal.texto);
+    assert.deepEqual(mal.json, { error: 'La ciudad no es un municipio de ese estado' });
+    const bien = await pedir(ctx, '/api/v1/admin/empresa', { method: 'PATCH', token, body: { departamento: 'merida', ciudad: 'libertador' } });
+    assert.equal(bien.estado, 200, bien.texto);
+    assert.deepEqual([bien.json.departamento, bien.json.ciudad], ['MÉRIDA', 'LIBERTADOR']);
+  });
+
+  test('Colombia sigue igual: nombre oficial, mismos mensajes y la lista de Venezuela no le sirve', async () => {
+    const ok = await registrarEmpresa(ctx, { correo: 'veu6@central.co', departamento: 'santander', ciudad: 'bucaramanga' });
+    assert.equal(ok.estado, 201, ok.texto);
+    assert.deepEqual(await ubicacion(ok.json.empresa.id), { departamento: 'SANTANDER', ciudad: 'BUCARAMANGA' });
+    const estado = await registrarEmpresa(ctx, { correo: 'veu7@central.co', departamento: 'Zulia', ciudad: 'Maracaibo' });
+    assert.deepEqual([estado.estado, estado.json], [400, { error: 'El departamento no es un departamento de Colombia' }]);
+    const ciudad = await registrarEmpresa(ctx, { correo: 'veu8@central.co', departamento: 'Santander', ciudad: 'Maracaibo' });
+    assert.deepEqual([ciudad.estado, ciudad.json], [400, { error: 'La ciudad no es un municipio de ese departamento' }]);
+    const edicion = await pedir(ctx, '/api/v1/admin/empresa', { method: 'PATCH', token: ok.json.token, body: { departamento: 'Zulia', ciudad: 'Maracaibo' } });
+    assert.deepEqual([edicion.estado, edicion.json], [400, { error: 'El departamento no es un departamento de Colombia' }]);
+  });
+
+  test('otro país sin lista: departamento y ciudad siguen como texto libre', async () => {
+    const r = await registrarEmpresa(ctx, { correo: 'veu9@central.co', pais: 'MX', departamento: 'CDMX', ciudad: 'Ciudad de México' });
+    assert.equal(r.estado, 201, r.texto);
+    assert.deepEqual(await ubicacion(r.json.empresa.id), { departamento: 'CDMX', ciudad: 'Ciudad de México' });
   });
 });
