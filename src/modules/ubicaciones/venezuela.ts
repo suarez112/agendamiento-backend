@@ -1,3 +1,4 @@
+// Datos: Instituto Nacional de Estadística (INE) de Venezuela, publicados por OCHA en HDX (dataset cod-ab-ven), licencia CC BY-IGO. https://data.humdata.org/dataset/cod-ab-ven
 // Entidades federales (23 estados y el Distrito Capital) y municipios de Venezuela.
 // Archivo generado. Formato igual a divipola.ts: [código INE, nombre oficial en mayúsculas].
 //
@@ -9,7 +10,7 @@
 // Códigos: adm1_srcid / adm2_srcid del INE sin el prefijo "VE".
 // Se excluyen las Dependencias Federales (VE25): no se dividen en municipios.
 //
-// Correcciones de escritura, confirmadas con Statoids (statoids.com/yve.html, códigos del INE):
+// Correcciones de escritura (códigos del INE):
 //   0314: "Piritu" → "Píritu" (tilde)
 //   0508: "Mario Briceño Iragorri" → "Mario Briceño Iragorry" (letras)
 //   1118: "Piritu" → "Píritu" (tilde)
@@ -30,7 +31,7 @@
 //   2311: "Machiques de Perija" → "Machiques de Perijá" (tilde)
 //   2316: "Rosario de Perija" → "Rosario de Perijá" (tilde)
 // Los cambios de nombre recientes (p. ej. Heres → Angostura del Orinoco) siguen a OCHA; el nombre
-// anterior que trae Statoids queda como alias en ubicaciones.ts (ALIAS_VENEZUELA).
+// anterior queda como alias en ubicaciones.ts (ALIAS_VENEZUELA).
 
 import type { Departamento } from './divipola.js';
 

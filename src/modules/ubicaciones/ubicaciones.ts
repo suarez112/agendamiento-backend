@@ -29,7 +29,7 @@ const ALIAS_COLOMBIA: Record<string, string[]> = {
   '76111': ['BUGA'],
 };
 
-// Venezuela (código INE → alias): el nombre que trae Statoids cuando OCHA usa otro
+// Venezuela (código INE → alias): variantes de escritura cuando la lista oficial usa otro nombre
 // (nombres anteriores o sin el prefijo "Autónomo"/"Bolivariano"), el estado Vargas
 // (hoy La Guaira) y Caracas, que en el Distrito Capital es el municipio Libertador.
 const ALIAS_VENEZUELA: Record<string, string[]> = {
