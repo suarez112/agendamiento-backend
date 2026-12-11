@@ -146,6 +146,7 @@ const armarNegocio = (tarifa: Tarifa, n: FilaNegocio) => {
     municipio: n.ciudad,
     departamento: n.departamento,
     fechaRegistro: n.registro,
+    pais: n.pais,
     zonaHoraria: n.zona_horaria,
     // Fin real de la prueba o del plan (AAAA-MM-DD), también en un negocio vencido; null si no tiene fecha
     fechaFin: n.fin_real,

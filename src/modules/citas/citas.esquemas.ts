@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { conTelefonoNormalizado } from '../../shared/telefonos.js';
 import { aceptacionOpcional } from '../legal/legal.js';
 import { esFechaReal, hora12AMinutos } from './horas.js';
 
@@ -9,12 +8,13 @@ const FORMATO_INCORRECTO = 'La fecha o la hora tienen un formato incorrecto';
 const texto = (mensaje: string) => z.string({ error: mensaje }).trim().min(1, mensaje);
 const identificador = (mensaje: string) => texto(mensaje).max(64, mensaje);
 
-// Indicativo del país (solo dígitos). Si no llega, se asume Colombia (57)
+// Indicativo del país (solo dígitos). Si no llega queda sin definir: en una cita se usa el del
+// país del negocio y, donde no hay negocio (cuenta de cliente), el de Colombia (57)
 export const esquemaIndicativo = z
   .union([z.string(), z.number()], { error: 'El indicativo del país no es válido' })
   .nullish()
-  .transform((v) => String(v ?? '57').replace(/\D/g, ''))
-  .refine((v) => /^\d{1,4}$/.test(v), 'El indicativo del país no es válido');
+  .transform((v) => (v == null ? undefined : String(v).replace(/\D/g, '')))
+  .refine((v) => v === undefined || /^\d{1,4}$/.test(v), 'El indicativo del país no es válido');
 
 export const esquemaCrearCita = z.object(
   {
@@ -25,14 +25,14 @@ export const esquemaCrearCita = z.object(
     hora: texto(FALTAN_DATOS).refine((h) => hora12AMinutos(h) !== null, FORMATO_INCORRECTO),
     // Obligatorios para el invitado. Un cliente con sesión usa los de su cuenta.
     nombre: texto(FALTAN_DATOS).max(100, 'El nombre es demasiado largo').optional(),
-    // Se valida y se guarda en E.164 (ver shared/telefonos.ts)
+    // Se valida y se pasa a E.164 en el servicio, con el indicativo del país del negocio si no llega otro
     telefono: texto(FALTAN_DATOS).max(30, 'El teléfono no es válido').optional(),
     indicativo: esquemaIndicativo,
     // Política de Tratamiento de Datos y Términos y Condiciones
     ...aceptacionOpcional,
   },
   { error: FALTAN_DATOS },
-).transform(conTelefonoNormalizado);
+);
 
 export type DatosNuevaCita = z.output<typeof esquemaCrearCita>;
 
@@ -55,7 +55,7 @@ export const esquemaCrearCitaPanel = z.object(
     autorizacion_registrada_por_negocio: z.literal(true, { error: SIN_AUTORIZACION_NEGOCIO }),
   },
   { error: FALTAN_DATOS },
-).transform(conTelefonoNormalizado);
+);
 
 export type DatosCitaPanel = z.output<typeof esquemaCrearCitaPanel>;
 

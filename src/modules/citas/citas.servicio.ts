@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { CODIGO_PG, type Consultable, enTransaccion, esErrorPg } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
-import { esE164 } from '../../shared/telefonos.js';
+import { esE164, normalizarTelefono, normalizarTelefonoDeNegocio, TELEFONO_INVALIDO } from '../../shared/telefonos.js';
 import type { Sesion } from '../auth/auth.servicio.js';
 import { puedeVerTelefonos, telefonoVisible } from '../clientes/privacidad.js';
 import type { FilaUsuario } from '../cuentas/cuentas.repositorio.js';
@@ -57,6 +57,16 @@ const horasLibres = async (
       })
     : [];
 
+// Teléfono que llegó en el cuerpo, en E.164. Sin "+" ni indicativo se usa el del país del negocio
+// (CO → 57, VE → 58). undefined si no llegó; 400 si no es válido.
+const telefonoDelCuerpo = async (db: Consultable, empresaId: string, datos: { telefono?: string; indicativo?: string }) => {
+  if (datos.telefono === undefined) return undefined;
+  const pais = await repositorio.buscarPaisEmpresa(db, empresaId);
+  const normalizado = normalizarTelefonoDeNegocio(datos.telefono, datos.indicativo, pais);
+  if (!normalizado) throw errores.solicitudInvalida(TELEFONO_INVALIDO);
+  return normalizado;
+};
+
 // Profesional para quien agenda el personal: un empleado solo para sí mismo; un administrador, para quien elija
 // (o para él, si es integrante y no envía barberoId)
 const profesionalDelPanel = (sesion: Sesion, barberoId?: string) => {
@@ -86,9 +96,13 @@ export const crearServicioCitas = ({
     // teléfono que no se pudo pasar a E.164) usa los del cuerpo, ya normalizados
     const nombre = cuenta?.nombre ?? datos.nombre;
     const telefonoCuenta = cuenta && esE164(cuenta.telefono) ? cuenta.telefono : null;
-    const telefono = telefonoCuenta ?? datos.telefono;
-    const indicativo = (telefonoCuenta && cuenta?.indicativo) || datos.indicativo;
-    if (!nombre || !telefono) throw errores.solicitudInvalida(FALTAN_DATOS);
+    // El del cuerpo solo se mira (y puede rechazar la reserva) si no hay un teléfono válido de la cuenta
+    const delCuerpo = telefonoCuenta ? undefined : await telefonoDelCuerpo(pool, empresaId, datos);
+    const telefono = telefonoCuenta ?? delCuerpo?.telefono;
+    const indicativo = telefonoCuenta
+      ? cuenta?.indicativo || (normalizarTelefono(telefonoCuenta)?.indicativo ?? '')
+      : delCuerpo?.indicativo;
+    if (!nombre || !telefono || indicativo === undefined) throw errores.solicitudInvalida(FALTAN_DATOS);
 
     // Autorización de tratamiento de datos: el invitado acepta en cada reserva;
     // un cliente con cuenta solo si se publicó una versión nueva desde que aceptó
@@ -262,7 +276,8 @@ export const crearServicioCitas = ({
       if (!datos.nombre || !datos.telefono) {
         throw errores.solicitudInvalida('Elige un cliente existente en "clienteId" o envía su nombre y teléfono');
       }
-      cliente = { nombre: datos.nombre, telefono: datos.telefono, indicativo: datos.indicativo };
+      const normalizado = (await telefonoDelCuerpo(pool, empresaId, datos))!;
+      cliente = { nombre: datos.nombre, ...normalizado };
     }
     // Nombre que queda en la cita: el que escribió quien agenda o, si un empleado eligió un cliente suyo, el que él ve.
     // Un administrador que elige un cliente existente no escribe nombre: la cita muestra el guardado (null).

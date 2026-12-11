@@ -39,6 +39,10 @@ export const DIAS_RESERVA = 14;
 // Servicio, profesional, horario de ese día y rango de fechas en una sola consulta.
 // Solo devuelve fila si el servicio y el profesional pertenecen a ese negocio y
 // el profesional atiende clientes.
+// País del negocio (ISO alfa-2); null si el negocio no existe
+export const buscarPaisEmpresa = async (db: Consultable, empresaId: string) =>
+  (await db.query<{ pais: string }>('SELECT pais FROM empresas WHERE id = $1', [empresaId])).rows[0]?.pais ?? null;
+
 export const buscarDatosReserva = async (
   db: Consultable,
   p: { empresaId: string; barberoId: string; servicioId: string; fecha: string },
