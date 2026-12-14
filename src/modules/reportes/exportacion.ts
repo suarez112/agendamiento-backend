@@ -135,7 +135,7 @@ export const crearServicioExportacion = ({
 
   const aExcel = async (i: Informe) => {
     const libro = new ExcelJS.Workbook();
-    libro.creator = 'AgendaYa';
+    libro.creator = 'Agendality';
     const hoja = libro.addWorksheet('Resumen');
     hoja.addRow([`Reporte de ${neutralizarFormula(i.negocio)}`]).font = { bold: true, size: 14 };
     hoja.addRow([`Período: ${i.desde} a ${i.hasta}`]);
