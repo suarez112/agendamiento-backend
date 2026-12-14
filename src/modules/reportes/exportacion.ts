@@ -157,7 +157,7 @@ export const crearServicioExportacion = ({
 
   const aPdf = (i: Informe) =>
     new Promise<Buffer>((resolver, rechazar) => {
-      const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Title: `Reporte de ${i.negocio}`, Author: 'AgendaYa' } });
+      const doc = new PDFDocument({ size: 'A4', margin: 40, info: { Title: `Reporte de ${i.negocio}`, Author: 'Agendality' } });
       const trozos: Buffer[] = [];
       doc.on('data', (t: Buffer) => trozos.push(t));
       doc.on('end', () => resolver(Buffer.concat(trozos)));
