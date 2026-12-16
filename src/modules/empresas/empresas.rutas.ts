@@ -67,7 +67,8 @@ export const crearRutasAdminEmpresa = (empresas: ServicioEmpresas, guardias: Gua
   });
 
   rutas.put('/intervalo', ...soloAdmin, async (req, res) => {
-    res.json(await empresas.cambiarIntervalo(sesionDe(res).empresaId, parsear(esquemaIntervalo, req.body)));
+    const { intervaloMinutos } = parsear(esquemaIntervalo, req.body);
+    res.json(await empresas.cambiarIntervalo(sesionDe(res).empresaId, intervaloMinutos));
   });
 
   // ¿Los empleados pueden ver el teléfono de los clientes? Solo un administrador la consulta y la cambia

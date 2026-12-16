@@ -15,6 +15,9 @@ export type DatosBloqueo = {
   horaInicio: string;
   horaFin: string;
   motivo: string | null;
+  // Opciones de este bloqueo (false por defecto; ver Tramo en citas/disponibilidad.ts)
+  ofertaDesdeFin: boolean;
+  permiteCruce: boolean;
 };
 
 export const DIA_COMPLETO = { horaInicio: '00:00', horaFin: '24:00' };
@@ -33,6 +36,8 @@ const armarBloqueo = (b: FilaBloqueo) => ({
   horaInicio: b.hora_inicio,
   horaFin: b.hora_fin,
   motivo: b.motivo,
+  ofertaDesdeFin: b.oferta_desde_fin,
+  permiteCruce: b.permite_cruce,
 });
 
 const PLURAL_DIAS = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];

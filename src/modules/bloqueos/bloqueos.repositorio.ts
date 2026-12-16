@@ -10,6 +10,9 @@ export type FilaBloqueo = {
   hora_inicio: string;
   hora_fin: string;
   motivo: string | null;
+  // Opciones del bloqueo (migración 044; ver Tramo en citas/disponibilidad.ts)
+  oferta_desde_fin: boolean;
+  permite_cruce: boolean;
 };
 
 // Hoy en la zona horaria del negocio: los bloqueos de días que ya pasaron no se muestran.
@@ -23,7 +26,7 @@ const HOY_DE_PROFESIONAL = (barberoId: string) =>
 const SALIDA = (t: string) => `${t}.id, ${t}.barbero_id, ${t}.dia_semana,
   to_char(${t}.fecha_especifica, 'YYYY-MM-DD') AS fecha,
   to_char(${t}.hora_inicio, 'HH24:MI') AS hora_inicio, to_char(${t}.hora_fin, 'HH24:MI') AS hora_fin,
-  ${t}.motivo`;
+  ${t}.motivo, ${t}.oferta_desde_fin, ${t}.permite_cruce`;
 
 // Bloqueos semanales y de una fecha (de hoy en adelante) del equipo activo.
 // La empresa se comprueba a través del barbero: la tabla bloqueos no la guarda.
@@ -53,19 +56,22 @@ export const crearBloqueo = async (
     horaInicio: string;
     horaFin: string;
     motivo: string | null;
+    ofertaDesdeFin: boolean;
+    permiteCruce: boolean;
   },
 ) =>
   (
     await db.query<FilaBloqueo>(
       `WITH nuevo AS (
-         INSERT INTO bloqueos (barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, es_repetitivo, motivo)
-         SELECT b.id, $3::int, $4::date, $5::time, $6::time, $3::int IS NOT NULL, $7::varchar
+         INSERT INTO bloqueos (barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, es_repetitivo, motivo,
+                               oferta_desde_fin, permite_cruce)
+         SELECT b.id, $3::int, $4::date, $5::time, $6::time, $3::int IS NOT NULL, $7::varchar, $8::boolean, $9::boolean
          FROM barberos b WHERE b.id = $2 AND b.empresa_id = $1 AND b.activo
-         RETURNING id, barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, motivo
+         RETURNING id, barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, motivo, oferta_desde_fin, permite_cruce
        )
        SELECT ${SALIDA('n')}, b.nombre AS barbero_nombre
        FROM nuevo n JOIN barberos b ON b.id = n.barbero_id`,
-      [p.empresaId, p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.motivo],
+      [p.empresaId, p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.motivo, p.ofertaDesdeFin, p.permiteCruce],
     )
   ).rows[0];
 

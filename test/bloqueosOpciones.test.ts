@@ -4,70 +4,88 @@ import { calcularHoras, type Tramo } from '../src/modules/citas/disponibilidad.j
 import { fechaEnDias } from './apoyo/baseDePrueba.js';
 import { CLAVE_CLIENTE, type Contexto, iniciar, iniciarSesion, pedir, registrarCliente, reservaValida } from './apoyo/servidor.js';
 
-// Opciones del negocio sobre los bloqueos (migración 043), apagadas por defecto:
-// - bloqueo_oferta_desde_fin: tras un bloqueo que termina fuera de la malla, ofrecer la hora en que termina (true) o la
-//   siguiente de la malla (false). Solo cambia lo que nace al terminar un bloqueo, no lo que sigue a una cita.
-// - bloqueo_permite_cruce: una cita puede empezar antes del bloqueo y terminar dentro de él, como máximo cuando termina.
+// Opciones de cada bloqueo (migración 044), apagadas por defecto:
+// - ofertaDesdeFin: tras ESE bloqueo, si termina fuera de la malla, ofrecer la hora en que termina (true) o la siguiente
+//   de la malla (false). Solo cambia lo que nace al terminar un bloqueo, no lo que sigue a una cita.
+// - permiteCruce: una cita puede empezar antes de ESE bloqueo y terminar dentro de él, como máximo cuando termina.
 
 const hm = (h: number, m = 0) => h * 60 + m;
 const texto = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-const cita = (inicio: number, fin: number): Tramo => ({ inicio, fin });
-const bloqueo = (inicio: number, fin: number): Tramo => ({ inicio, fin, bloqueo: true });
 
-type Opciones = { ofertaDesdeFinBloqueo: boolean; permiteCruceBloqueo: boolean };
+type Opciones = { ofertaDesdeFin: boolean; permiteCruce: boolean };
+const cita = (inicio: number, fin: number): Tramo => ({ inicio, fin });
+const bloqueo = (inicio: number, fin: number, o: Partial<Opciones> = {}): Tramo => ({ inicio, fin, bloqueo: true, ...o });
+
 const COMBINACIONES: Opciones[] = [
-  { ofertaDesdeFinBloqueo: false, permiteCruceBloqueo: false },
-  { ofertaDesdeFinBloqueo: true, permiteCruceBloqueo: false },
-  { ofertaDesdeFinBloqueo: false, permiteCruceBloqueo: true },
-  { ofertaDesdeFinBloqueo: true, permiteCruceBloqueo: true },
+  { ofertaDesdeFin: false, permiteCruce: false },
+  { ofertaDesdeFin: true, permiteCruce: false },
+  { ofertaDesdeFin: false, permiteCruce: true },
+  { ofertaDesdeFin: true, permiteCruce: true },
 ];
-const nombre = (o: Opciones) => `desdeFin=${o.ofertaDesdeFinBloqueo} cruce=${o.permiteCruceBloqueo}`;
+const nombre = (o: Opciones) => `desdeFin=${o.ofertaDesdeFin} cruce=${o.permiteCruce}`;
+
+// Todas las formas de repartir las 4 combinaciones entre los bloqueos de un escenario (4^n; n ≤ 2 aquí)
+const repartos = (ocupados: Tramo[]): { ocupados: Tramo[]; nombre: string }[] => {
+  const n = ocupados.filter((t) => t.bloqueo).length;
+  const resultado: { ocupados: Tramo[]; nombre: string }[] = [];
+  for (let k = 0; k < 4 ** n; k++) {
+    let i = 0;
+    const elegidas: Opciones[] = [];
+    const con = ocupados.map((t) => {
+      if (!t.bloqueo) return t;
+      const o = COMBINACIONES[Math.floor(k / 4 ** i++) % 4];
+      elegidas.push(o);
+      return { ...t, ...o };
+    });
+    resultado.push({ ocupados: con, nombre: elegidas.map(nombre).join(' | ') });
+  }
+  return resultado;
+};
 
 // Verificador independiente, minuto a minuto (sin la lógica por espacios libres de calcularHoras)
-const esValida = (s: number, d: number, apertura: number, cierre: number, ocupados: Tramo[], cruce: boolean) =>
+const esValida = (s: number, d: number, apertura: number, cierre: number, ocupados: Tramo[]) =>
   s >= apertura &&
   s + d <= cierre &&
   ocupados.every((t) => {
     const seCruzan = s < t.fin && s + d > t.inicio;
     if (!seCruzan) return true;
-    // Con cruce: empieza antes del bloqueo y termina, como máximo, cuando el bloqueo termina
-    return Boolean(t.bloqueo) && cruce && s < t.inicio && s + d <= t.fin;
+    // Con cruce en ESE bloqueo: empieza antes de él y termina, como máximo, cuando termina
+    return Boolean(t.bloqueo && t.permiteCruce) && s < t.inicio && s + d <= t.fin;
   });
 
 // Panel (sin ocultar huecos cortos): horas válidas que caen en la malla o pegadas a algo, menos la "zona muerta" de la
-// malla normal (de donde termina un bloqueo fuera de la malla hasta la siguiente hora de la malla)
-const esperadasPanel = (p: { apertura: number; cierre: number; intervalo: number; duracion: number; ocupados: Tramo[] } & Opciones) => {
+// malla normal (de donde termina un bloqueo sin ofertaDesdeFin fuera de la malla hasta la siguiente hora de la malla)
+const esperadasPanel = (p: { apertura: number; cierre: number; intervalo: number; duracion: number; ocupados: Tramo[] }) => {
   const { apertura, cierre, intervalo, duracion: d, ocupados } = p;
   const enMalla = (m: number) => (m - apertura) % intervalo === 0;
   const siguiente = (m: number) => apertura + Math.ceil((m - apertura) / intervalo) * intervalo;
   const libre = (a: number, b: number) => ocupados.every((t) => t.fin <= a || t.inicio >= b);
   const esperadas: number[] = [];
   for (let s = apertura; s < cierre; s++) {
-    if (!esValida(s, d, apertura, cierre, ocupados, p.permiteCruceBloqueo)) continue;
+    if (!esValida(s, d, apertura, cierre, ocupados)) continue;
     const candidata =
       enMalla(s) ||
       ocupados.some((t) => t.fin === s) ||
       s + d === cierre ||
       ocupados.some((t) => t.inicio === s + d) ||
-      (p.permiteCruceBloqueo && ocupados.some((t) => t.bloqueo && t.fin === s + d));
-    const muerta =
-      !p.ofertaDesdeFinBloqueo &&
-      ocupados.some(
-        (b) =>
-          b.bloqueo &&
-          b.fin !== apertura &&
-          !enMalla(b.fin) &&
-          !ocupados.some((t) => !t.bloqueo && t.fin === b.fin) &&
-          s >= b.fin &&
-          s < siguiente(b.fin) &&
-          libre(b.fin, s),
-      );
+      ocupados.some((t) => t.bloqueo && t.permiteCruce && t.fin === s + d);
+    const muerta = ocupados.some(
+      (b) =>
+        b.bloqueo &&
+        !b.ofertaDesdeFin &&
+        b.fin !== apertura &&
+        !enMalla(b.fin) &&
+        !ocupados.some((t) => !t.bloqueo && t.fin === b.fin) &&
+        s >= b.fin &&
+        s < siguiente(b.fin) &&
+        libre(b.fin, s),
+    );
     if (candidata && !muerta) esperadas.push(s);
   }
   return esperadas;
 };
 
-describe('opciones de los bloqueos (cálculo)', () => {
+describe('opciones de cada bloqueo (cálculo)', () => {
   const APERTURA = hm(8);
   const CIERRE = hm(12);
   const ESCENARIOS: Record<string, Tramo[]> = {
@@ -76,25 +94,27 @@ describe('opciones de los bloqueos (cálculo)', () => {
     'bloqueo al final del día': [bloqueo(hm(11, 10), hm(12))],
     'bloqueo que termina en un punto de la malla': [bloqueo(hm(10), hm(11))],
     'dos bloqueos seguidos': [bloqueo(hm(9), hm(9, 45)), bloqueo(hm(9, 45), hm(10, 25))],
+    'dos bloqueos separados el mismo día': [bloqueo(hm(8, 40), hm(9, 5)), bloqueo(hm(10, 30), hm(11, 15))],
+    'dos bloqueos con el mismo horario (terminan a la vez)': [bloqueo(hm(9), hm(9, 55)), bloqueo(hm(9), hm(9, 55))],
     'bloqueo pegado después de una cita': [cita(hm(10), hm(10, 30)), bloqueo(hm(10, 30), hm(11, 5))],
     'cita pegada después de un bloqueo': [bloqueo(hm(9), hm(9, 35)), cita(hm(9, 35), hm(10, 5))],
     'cita que termina fuera de la malla, sin bloqueos': [cita(hm(9), hm(9, 25))],
   };
 
-  test('intervalos 10, 15, 20, 30, 40 y 60 × duraciones × las 4 combinaciones: el panel ofrece justo lo esperado', () => {
+  test('intervalos 10, 15, 20, 30, 40 y 60 × duraciones × las 4 combinaciones en cada bloqueo: el panel ofrece justo lo esperado', () => {
     for (const intervalo of [10, 15, 20, 30, 40, 60]) {
       for (const duracion of [20, 25, 30, 45, 60]) {
-        for (const opciones of COMBINACIONES) {
-          for (const [escenario, ocupados] of Object.entries(ESCENARIOS)) {
-            const entrada = { apertura: APERTURA, cierre: CIERRE, intervalo, duracion, ocupados, ...opciones };
+        for (const [escenario, base] of Object.entries(ESCENARIOS)) {
+          for (const { ocupados, nombre: opciones } of repartos(base)) {
+            const entrada = { apertura: APERTURA, cierre: CIERRE, intervalo, duracion, ocupados };
             const panel = calcularHoras({ ...entrada, servicioMasCorto: 20, ocultarHuecosCortos: false }).map((h) => h.inicio);
-            const caso = `${escenario}; intervalo ${intervalo}, servicio ${duracion}, ${nombre(opciones)}`;
+            const caso = `${escenario}; intervalo ${intervalo}, servicio ${duracion}, ${opciones}`;
             assert.deepEqual(panel.map(texto), esperadasPanel(entrada).map(texto), caso);
             // Lo que ve el cliente es válido y está dentro de lo del panel
             const cliente = calcularHoras({ ...entrada, servicioMasCorto: 20 }).map((h) => h.inicio);
             for (const s of cliente) {
               assert.ok(panel.includes(s), `${caso}: ${texto(s)} del cliente no está en el panel`);
-              assert.ok(esValida(s, duracion, APERTURA, CIERRE, ocupados, opciones.permiteCruceBloqueo), `${caso}: ${texto(s)}`);
+              assert.ok(esValida(s, duracion, APERTURA, CIERRE, ocupados), `${caso}: ${texto(s)}`);
             }
           }
         }
@@ -102,19 +122,21 @@ describe('opciones de los bloqueos (cálculo)', () => {
     }
   });
 
-  test('sin ninguna opción (los valores por defecto) se comporta igual que con las dos en false', () => {
-    const ocupados = [bloqueo(hm(10), hm(11, 5)), cita(hm(9), hm(9, 25))];
-    const base = { apertura: APERTURA, cierre: CIERRE, intervalo: 20, duracion: 30, servicioMasCorto: 20, ocupados };
-    assert.deepEqual(calcularHoras(base), calcularHoras({ ...base, ofertaDesdeFinBloqueo: false, permiteCruceBloqueo: false }));
+  test('un bloqueo sin opciones se comporta igual que con las dos en false', () => {
+    const base = { apertura: APERTURA, cierre: CIERRE, intervalo: 20, duracion: 30, servicioMasCorto: 20 };
+    assert.deepEqual(
+      calcularHoras({ ...base, ocupados: [bloqueo(hm(10), hm(11, 5)), cita(hm(9), hm(9, 25))] }),
+      calcularHoras({ ...base, ocupados: [bloqueo(hm(10), hm(11, 5), COMBINACIONES[0]), cita(hm(9), hm(9, 25))] }),
+    );
   });
 
   test('las horas que siguen a una cita no cambian con ninguna opción (antes del cambio también se ofrecía 09:25)', () => {
-    for (const opciones of COMBINACIONES) {
+    for (const o of COMBINACIONES) {
       const horas = calcularHoras({
         apertura: APERTURA, cierre: CIERRE, intervalo: 20, duracion: 30, servicioMasCorto: 20,
-        ocupados: [cita(hm(9), hm(9, 25))], ...opciones,
+        ocupados: [cita(hm(9), hm(9, 25)), bloqueo(hm(10), hm(10, 30), o)],
       });
-      assert.equal(horas.find((h) => h.inicio === hm(9, 25))?.pegada, true, nombre(opciones));
+      assert.equal(horas.find((h) => h.inicio === hm(9, 25))?.pegada, true, nombre(o));
     }
   });
 
@@ -123,7 +145,7 @@ describe('opciones de los bloqueos (cálculo)', () => {
     const horas = (duracion: number, o: Opciones, desde: number, hasta: number) =>
       calcularHoras({
         apertura: hm(9), cierre: hm(18), intervalo: 40, duracion, servicioMasCorto: 10,
-        ocupados: [bloqueo(hm(13), hm(14, 5))], ...o,
+        ocupados: [bloqueo(hm(13), hm(14, 5), o)],
       })
         .map((h) => h.inicio)
         .filter((m) => m >= desde && m <= hasta)
@@ -150,7 +172,7 @@ describe('opciones de los bloqueos (cálculo)', () => {
       for (const o of COMBINACIONES) {
         const r = calcularHoras({
           apertura: hm(9), cierre: hm(18), intervalo: 40, duracion: 30, servicioMasCorto: 10,
-          ocupados: [bloqueo(hm(13), hm(14, 20))], ...o,
+          ocupados: [bloqueo(hm(13), hm(14, 20), o)],
         });
         assert.equal(r.find((h) => h.inicio === hm(14, 20))?.pegada, true, nombre(o));
       }
@@ -160,24 +182,73 @@ describe('opciones de los bloqueos (cálculo)', () => {
       // Bloqueo corto de 13:00 a 13:20 y servicio de 30 min: 12:50 termina 13:20 (justo); 12:51 terminaría 13:21
       const r = calcularHoras({
         apertura: hm(9), cierre: hm(18), intervalo: 10, duracion: 30, servicioMasCorto: 10,
-        ocupados: [bloqueo(hm(13), hm(13, 20))], permiteCruceBloqueo: true, ofertaDesdeFinBloqueo: true,
+        ocupados: [bloqueo(hm(13), hm(13, 20), { permiteCruce: true, ofertaDesdeFin: true })],
       }).map((h) => texto(h.inicio));
       assert.ok(r.includes('12:50'), r.join(' '));
       for (const h of ['12:51', '12:55', '13:00', '13:10']) assert.ok(!r.includes(h), h);
       assert.ok(r.includes('13:20'));
     });
   });
+
+  test('dos bloqueos el mismo día con opciones distintas: cada uno aplica las suyas (apertura 9:00, intervalo 30, panel)', () => {
+    // A: 10:00-11:10, solo "desde que termina". B: 14:00-15:10, solo "cruce"
+    const ocupados = [
+      bloqueo(hm(10), hm(11, 10), { ofertaDesdeFin: true }),
+      bloqueo(hm(14), hm(15, 10), { permiteCruce: true }),
+    ];
+    const panel = (duracion: number, o: Tramo[]) =>
+      calcularHoras({
+        apertura: hm(9), cierre: hm(18), intervalo: 30, duracion, servicioMasCorto: 30, ocultarHuecosCortos: false,
+        ocupados: o,
+      }).map((h) => texto(h.inicio));
+    // 60 min: tras A se ofrece 11:10 (su opción); antes de B, 13:30 termina 14:30 (cruce de B); tras B, malla (15:30)
+    assert.deepEqual(panel(60, ocupados), ['09:00', '11:10', '11:30', '12:00', '12:30', '13:00', '13:30', '15:30', '16:00', '16:30', '17:00']);
+    // Sin opciones en ninguno: ni 11:10 ni 13:30
+    const sinOpciones = ocupados.map((t) => ({ ...t, ...COMBINACIONES[0] }));
+    assert.deepEqual(panel(60, sinOpciones), ['09:00', '11:30', '12:00', '12:30', '13:00', '15:30', '16:00', '16:30', '17:00']);
+    // Al revés (A con cruce, B con "desde que termina"): 09:30 entra en A; tras A, malla; tras B, 15:10
+    const alReves = [
+      bloqueo(hm(10), hm(11, 10), { permiteCruce: true }),
+      bloqueo(hm(14), hm(15, 10), { ofertaDesdeFin: true }),
+    ];
+    assert.deepEqual(panel(60, alReves), ['09:00', '09:30', '11:30', '12:00', '12:30', '13:00', '15:10', '15:30', '16:00', '16:30', '17:00']);
+  });
+
+  test('dos bloqueos seguidos con opciones distintas: solo se entra en el primero, con la opción del primero', () => {
+    const horas = (o1: Partial<Opciones>, o2: Partial<Opciones>) =>
+      calcularHoras({
+        apertura: hm(9), cierre: hm(18), intervalo: 10, duracion: 30, servicioMasCorto: 10, ocultarHuecosCortos: false,
+        ocupados: [bloqueo(hm(12), hm(12, 20), o1), bloqueo(hm(12, 20), hm(12, 40), o2)],
+      }).map((h) => texto(h.inicio));
+    // El primero sin cruce y el segundo con cruce: no se entra en ninguno (11:30 termina 12:00, lo último)
+    const soloSegundo = horas({}, { permiteCruce: true });
+    assert.ok(soloSegundo.includes('11:30') && !soloSegundo.includes('11:40'), soloSegundo.join(' '));
+    // El primero con cruce: se entra hasta su fin (11:50 termina 12:20), nunca más allá
+    const soloPrimero = horas({ permiteCruce: true }, {});
+    assert.ok(soloPrimero.includes('11:50') && !soloPrimero.includes('11:51') && !soloPrimero.includes('12:00'), soloPrimero.join(' '));
+    assert.deepEqual(horas({ permiteCruce: true }, { permiteCruce: true }), soloPrimero);
+  });
+
+  test('dos bloqueos que terminan a la vez: basta uno sin "desde que termina" para seguir la malla', () => {
+    const horas = (o1: Partial<Opciones>, o2: Partial<Opciones>) =>
+      calcularHoras({
+        apertura: hm(9), cierre: hm(18), intervalo: 30, duracion: 30, servicioMasCorto: 10, ocultarHuecosCortos: false,
+        ocupados: [bloqueo(hm(12), hm(12, 50), o1), bloqueo(hm(12, 20), hm(12, 50), o2)],
+      }).map((h) => texto(h.inicio));
+    assert.ok(horas({ ofertaDesdeFin: true }, { ofertaDesdeFin: true }).includes('12:50'));
+    assert.ok(!horas({ ofertaDesdeFin: true }, {}).includes('12:50'));
+    assert.ok(!horas({}, { ofertaDesdeFin: true }).includes('12:50'));
+  });
 });
 
-describe('opciones de los bloqueos (API)', () => {
+describe('opciones de cada bloqueo (API)', () => {
   let ctx: Contexto;
   let tokenAdmin: string;
   const FECHA = fechaEnDias(3);
+  const DIA_SEMANA = new Date(`${FECHA}T12:00:00Z`).getUTCDay();
   const HORA_BLOQUEADA = 'El profesional no atiende en ese horario. Por favor elige otra hora.';
   const NO_DISPONIBLE = 'Esa hora no está disponible para este profesional y servicio. Elige una de las horas libres.';
   let telefono = 3100000700;
-  const opciones = (body: Record<string, unknown>) =>
-    pedir(ctx, '/api/v1/admin/empresa/intervalo', { method: 'PUT', token: tokenAdmin, body });
   const horasDe = async (barberoId: string, servicioId: string) => {
     const r = await pedir(
       ctx,
@@ -200,11 +271,12 @@ describe('opciones de los bloqueos (API)', () => {
         telefono: String(++telefono), autorizacion_registrada_por_negocio: true, ...extra,
       },
     });
-  const bloquear = async (barberoId: string, horaInicio: string, horaFin: string) => {
-    const r = await pedir(ctx, '/api/v1/bloqueos', {
-      method: 'POST', token: tokenAdmin, body: { barberoId, fecha: FECHA, horaInicio, horaFin },
-    });
+  const crearBloqueo = (body: Record<string, unknown>) =>
+    pedir(ctx, '/api/v1/bloqueos', { method: 'POST', token: tokenAdmin, body });
+  const bloquear = async (barberoId: string, horaInicio: string, horaFin: string, o: Partial<Opciones> = {}) => {
+    const r = await crearBloqueo({ barberoId, fecha: FECHA, horaInicio, horaFin, ...o });
     assert.equal(r.estado, 201, r.texto);
+    return r.json;
   };
 
   before(async () => {
@@ -212,63 +284,67 @@ describe('opciones de los bloqueos (API)', () => {
     tokenAdmin = await iniciarSesion(ctx, 'admin.a', '1234');
     await ctx.pool.query(`UPDATE horarios_empresa SET hora_apertura = '09:00', hora_cierre = '18:00' WHERE empresa_id = 'emp_a'`);
     await ctx.pool.query(`UPDATE empresas SET intervalo_minutos = 40 WHERE id = 'emp_a'`);
-    // barb_a: 13:00 a 14:05 (termina fuera de la malla). barb_a2: 15:00 a 15:20 y dos seguidos de 16:00 a 16:40
+    // Malla (apertura 9:00, intervalo 40): 9:00, 9:40, 10:20, 11:00, 11:40, 12:20, 13:00, 13:40, 14:20, 15:00…
+    // barb_a, el mismo día y con opciones distintas: 10:00-11:05 "desde que termina" y 13:00-14:05 sin opciones
+    await bloquear('barb_a', '10:00', '11:05', { ofertaDesdeFin: true });
     await bloquear('barb_a', '13:00', '14:05');
-    await bloquear('barb_a2', '15:00', '15:20');
-    await bloquear('barb_a2', '16:00', '16:20');
+    // barb_a2: 15:00-15:20 con cruce; dos seguidos 16:00-16:20 (con cruce) y 16:20-16:40 (sin); 17:20-17:50 sin cruce
+    await bloquear('barb_a2', '15:00', '15:20', { permiteCruce: true });
+    await bloquear('barb_a2', '16:00', '16:20', { permiteCruce: true });
     await bloquear('barb_a2', '16:20', '16:40');
+    await bloquear('barb_a2', '17:20', '17:50');
+    // Semanal (el día de la semana de FECHA) con las dos opciones: 11:00-11:20
+    const semanal = await crearBloqueo({
+      barberoId: 'barb_a2', diaSemana: DIA_SEMANA, horaInicio: '11:00', horaFin: '11:20', ofertaDesdeFin: true, permiteCruce: true,
+    });
+    assert.equal(semanal.estado, 201, semanal.texto);
   });
   after(() => ctx.cerrar());
 
-  test('GET devuelve las dos opciones en false por defecto, junto al intervalo', async () => {
+  test('POST guarda las opciones (false por defecto), las valida y GET las devuelve en cada bloqueo', async () => {
+    const lista = await pedir(ctx, '/api/v1/bloqueos?barberoId=barb_a', { token: tokenAdmin });
+    assert.equal(lista.estado, 200, lista.texto);
+    const resumen = (lista.json as Record<string, unknown>[]).map((b) => [b.horaInicio, b.ofertaDesdeFin, b.permiteCruce]);
+    assert.deepEqual(resumen, [['10:00', true, false], ['13:00', false, false]]);
+    const deA2 = await pedir(ctx, '/api/v1/bloqueos?barberoId=barb_a2', { token: tokenAdmin });
+    const semanal = (deA2.json as Record<string, unknown>[]).find((b) => b.tipo === 'semanal');
+    assert.deepEqual(
+      { diaSemana: semanal?.diaSemana, ofertaDesdeFin: semanal?.ofertaDesdeFin, permiteCruce: semanal?.permiteCruce },
+      { diaSemana: DIA_SEMANA, ofertaDesdeFin: true, permiteCruce: true },
+    );
+    // El calendario usa la misma forma
+    const cal = await pedir(ctx, `/api/v1/bloqueos/calendario?desde=${FECHA}&hasta=${FECHA}&barberoId=barb_a`, { token: tokenAdmin });
+    assert.deepEqual(
+      (cal.json.bloqueos as Record<string, unknown>[]).map((b) => [b.horaInicio, b.ofertaDesdeFin, b.permiteCruce]),
+      resumen,
+    );
+
+    for (const [campo, valor] of [['ofertaDesdeFin', 'si'], ['permiteCruce', 1]] as const) {
+      const malo = await crearBloqueo({ barberoId: 'barb_a', fecha: FECHA, horaInicio: '17:00', horaFin: '17:10', [campo]: valor });
+      assert.equal(malo.estado, 400, malo.texto);
+      assert.deepEqual(malo.json, { error: `Envía "${campo}": true o false` });
+    }
+  });
+
+  test('el intervalo del negocio vuelve a tener solo intervaloMinutos y las columnas del negocio ya no existen', async () => {
     const r = await pedir(ctx, '/api/v1/admin/empresa/intervalo', { token: tokenAdmin });
-    assert.equal(r.estado, 200, r.texto);
-    assert.deepEqual(r.json, {
-      intervaloMinutos: 40, opciones: [10, 20, 30, 40, 50, 60], bloqueoOfertaDesdeFin: false, bloqueoPermiteCruce: false,
-    });
+    assert.deepEqual(r.json, { intervaloMinutos: 40, opciones: [10, 20, 30, 40, 50, 60] });
+    const columnas = await ctx.pool.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'empresas' AND column_name LIKE 'bloqueo_%'`,
+    );
+    assert.deepEqual(columnas.rows, []);
   });
 
-  test('PUT cambia solo lo que llega, valida los tipos y sigue siendo solo para administradores', async () => {
-    const r = await opciones({ bloqueoOfertaDesdeFin: true });
-    assert.equal(r.estado, 200, r.texto);
-    assert.deepEqual(r.json, {
-      mensaje: 'Intervalo de horarios actualizado', intervaloMinutos: 40, opciones: [10, 20, 30, 40, 50, 60],
-      bloqueoOfertaDesdeFin: true, bloqueoPermiteCruce: false,
-    });
-    // Solo el intervalo (como antes): las opciones se conservan
-    const soloIntervalo = await opciones({ intervaloMinutos: 40 });
-    assert.equal(soloIntervalo.json.bloqueoOfertaDesdeFin, true);
-    assert.equal((await opciones({ bloqueoOfertaDesdeFin: false })).json.bloqueoOfertaDesdeFin, false);
-
-    const malo = await opciones({ bloqueoPermiteCruce: 'si' });
-    assert.equal(malo.estado, 400);
-    assert.deepEqual(malo.json, { error: 'Envía "bloqueoPermiteCruce": true o false' });
-    const vacio = await opciones({});
-    assert.equal(vacio.estado, 400);
-    assert.deepEqual(vacio.json, { error: 'Envía el intervalo en "intervaloMinutos" o una opción de los bloqueos' });
-    assert.equal((await opciones({ intervaloMinutos: 15 })).estado, 400);
-
-    const empleado = await iniciarSesion(ctx, 'barbero.a', 'clave-a');
-    const r403 = await pedir(ctx, '/api/v1/admin/empresa/intervalo', { method: 'PUT', token: empleado, body: { bloqueoPermiteCruce: true } });
-    assert.equal(r403.estado, 403);
-    const fila = await ctx.pool.query(`SELECT bloqueo_oferta_desde_fin, bloqueo_permite_cruce FROM empresas WHERE id = 'emp_a'`);
-    assert.deepEqual(fila.rows, [{ bloqueo_oferta_desde_fin: false, bloqueo_permite_cruce: false }]);
-  });
-
-  test('malla normal: tras el bloqueo se ofrece 14:20, no 14:05; con la opción encendida, también 14:05', async () => {
-    const normal = await horasDe('barb_a', 'serv_a');
-    assert.ok(!normal.includes('14:05') && normal.includes('14:20'), normal.join(' '));
-    // El panel tampoco la ofrece, así que no la acepta
+  test('el mismo día: tras el bloqueo con "desde que termina" se ofrece 11:05; tras el que no la tiene, 14:20 y no 14:05', async () => {
+    const horas = await horasDe('barb_a', 'serv_a');
+    assert.ok(horas.includes('11:05'), horas.join(' '));
+    assert.ok(!horas.includes('14:05') && horas.includes('14:20'), horas.join(' '));
+    // El panel tampoco ofrece 14:05, así que no la acepta
     const r = await desdePanel('02:05 PM');
     assert.equal(r.estado, 409);
     assert.deepEqual(r.json, { error: NO_DISPONIBLE });
-
-    await opciones({ bloqueoOfertaDesdeFin: true });
-    const desdeFin = await horasDe('barb_a', 'serv_a');
-    // 14:20 ya no se le ofrece al cliente: dejaría 15 min libres antes, menos que el servicio más corto (30)
-    assert.ok(desdeFin.includes('14:05') && !desdeFin.includes('14:20'), desdeFin.join(' '));
-    assert.equal((await desdePanel('02:05 PM')).estado, 201);
-    await opciones({ bloqueoOfertaDesdeFin: false });
+    const ok = await desdePanel('11:05 AM');
+    assert.equal(ok.estado, 201, ok.texto);
   });
 
   test('sin cruce: una cita que entra en el bloqueo se rechaza en la reserva y en el panel', async () => {
@@ -279,21 +355,16 @@ describe('opciones de los bloqueos (API)', () => {
     assert.equal((await desdePanel('12:20 PM', { servicioId: 'serv_a_largo' })).estado, 409);
   });
 
-  describe('con cruce', () => {
-    before(async () => {
-      assert.equal((await opciones({ bloqueoPermiteCruce: true })).estado, 200);
-    });
-    after(async () => {
-      await opciones({ bloqueoPermiteCruce: false });
-    });
+  describe('con cruce en el bloqueo', () => {
     // Cada prueba empieza con la agenda libre (las citas de una no chocan con las horas de la siguiente)
     afterEach(async () => {
       await ctx.pool.query(`UPDATE citas SET estado = 'CANCELADA', cancelada_en = now() WHERE fecha = $1`, [FECHA]);
     });
 
     test('el cliente ve y puede reservar una cita que termina dentro del bloqueo', async () => {
-      assert.ok((await horasDe('barb_a', 'serv_a_largo')).includes('12:20'));
-      const r = await reservar('12:20 PM', { servicioId: 'serv_a_largo' });
+      // barb_a2: 14:20 (60 min) termina 15:20, justo cuando acaba el bloqueo de 15:00 a 15:20
+      assert.ok((await horasDe('barb_a2', 'serv_a_largo')).includes('14:20'));
+      const r = await reservar('02:20 PM', { barberoId: 'barb_a2', servicioId: 'serv_a_largo' });
       assert.equal(r.estado, 201, r.texto);
     });
 
@@ -304,7 +375,6 @@ describe('opciones de los bloqueos (API)', () => {
         { token: tokenAdmin },
       );
       assert.equal(disp.estado, 200, disp.texto);
-      // barb_a2: bloqueo de 15:00 a 15:20; 14:20 (60 min) terminaría 15:20, justo cuando acaba
       assert.ok((disp.json.horas as { inicio: string }[]).some((h) => h.inicio === '14:20'));
       const r = await desdePanel('02:20 PM', { barberoId: 'barb_a2', servicioId: 'serv_a_largo' });
       assert.equal(r.estado, 201, r.texto);
@@ -322,13 +392,22 @@ describe('opciones de los bloqueos (API)', () => {
     });
 
     test('con dos bloqueos seguidos solo puede entrar en el primero, hasta su fin', async () => {
-      // 16:00-16:20 y 16:20-16:40: 15:55 terminaría 16:25 (pasa el fin del primero) → no; 15:50 termina 16:20 → sí
+      // 16:00-16:20 (cruce) y 16:20-16:40 (sin): 15:55 terminaría 16:25 (pasa el fin del primero) → no; 15:50 → sí
       const r = await reservar('03:55 PM', { barberoId: 'barb_a2' });
       assert.equal(r.estado, 409);
       assert.equal((await reservar('03:50 PM', { barberoId: 'barb_a2' })).estado, 201);
     });
 
-    test('reprogramar sigue la misma regla', async () => {
+    test('un bloqueo semanal con las dos opciones: se puede entrar en él y se ofrece la hora en que termina', async () => {
+      // 11:00-11:20 semanal: 10:50 (30 min) termina 11:20; 11:20 no está en la malla pero se ofrece
+      const horas = await horasDe('barb_a2', 'serv_a');
+      assert.ok(horas.includes('10:50') && horas.includes('11:20'), horas.join(' '));
+      assert.equal((await reservar('10:55 AM', { barberoId: 'barb_a2' })).estado, 409);
+      const r = await reservar('10:50 AM', { barberoId: 'barb_a2' });
+      assert.equal(r.estado, 201, r.texto);
+    });
+
+    test('reprogramar sigue la regla de cada bloqueo', async () => {
       const cuenta = await registrarCliente(ctx, 'cruce.bloqueo@correo.com', CLAVE_CLIENTE);
       assert.equal(cuenta.estado, 201, cuenta.texto);
       const creada = await pedir(ctx, '/api/v1/citas', {
@@ -341,15 +420,13 @@ describe('opciones de los bloqueos (API)', () => {
         pedir(ctx, `/api/v1/mi-cuenta/citas/${creada.json.cita.id}/reprogramar`, {
           method: 'PATCH', token: cuenta.json.token, body: { fecha: FECHA, hora },
         });
-      // 60 min: 14:21 terminaría 15:21 (un minuto después del bloqueo de 15:00 a 15:20); 15:10 empieza dentro
-      for (const hora of ['02:21 PM', '03:10 PM']) {
+      // 60 min: 14:21 terminaría 15:21 (un minuto después del bloqueo con cruce de 15:00 a 15:20); 15:10 empieza dentro;
+      // 16:40 terminaría 17:40, dentro del bloqueo de 17:20 a 17:50, que no permite cruce
+      for (const hora of ['02:21 PM', '03:10 PM', '04:40 PM']) {
         const r = await mover(hora);
         assert.equal(r.estado, 409, hora);
         assert.deepEqual(r.json, { error: HORA_BLOQUEADA }, hora);
       }
-      await opciones({ bloqueoPermiteCruce: false });
-      assert.equal((await mover('02:10 PM')).estado, 409, 'sin cruce no puede entrar en el bloqueo');
-      await opciones({ bloqueoPermiteCruce: true });
       const r = await mover('02:10 PM');
       assert.equal(r.estado, 200, r.texto);
     });

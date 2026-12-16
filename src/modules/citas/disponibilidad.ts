@@ -5,8 +5,12 @@
 export const INTERVALOS_MINUTOS = [10, 20, 30, 40, 50, 60];
 
 // Un tramo de tiempo [inicio, fin) en minutos desde la medianoche. bloqueo: true si es un bloqueo del profesional
-// (si no, es una cita)
-export type Tramo = { inicio: number; fin: number; bloqueo?: boolean };
+// (si no, es una cita). Las dos opciones son de cada bloqueo (migración 044; en una cita no aplican):
+// * ofertaDesdeFin: true = tras este bloqueo se ofrece la hora en que termina; false (por defecto) = si termina
+//   fuera de la malla, se ofrece desde la siguiente hora de la malla (los minutos sobrantes no se ofrecen).
+// * permiteCruce: true = una cita puede empezar antes de este bloqueo y terminar dentro de él, como máximo cuando
+//   termina; nunca empezar dentro.
+export type Tramo = { inicio: number; fin: number; bloqueo?: boolean; ofertaDesdeFin?: boolean; permiteCruce?: boolean };
 
 export type HoraDisponible = {
   inicio: number;
@@ -41,13 +45,6 @@ type Entrada = {
   desde?: number;
   // false (panel del negocio): no se ocultan las horas que dejarían un hueco corto; las pegadas siguen marcadas
   ocultarHuecosCortos?: boolean;
-  // Opción del negocio (bloqueo_oferta_desde_fin). true: tras un bloqueo que termina fuera de la malla se ofrece la
-  // hora en que termina. false (por defecto): se ofrece desde la siguiente hora de la malla; los minutos sobrantes no
-  // se ofrecen. Solo afecta a los espacios que empiezan al terminar un bloqueo (no a los que empiezan tras una cita).
-  ofertaDesdeFinBloqueo?: boolean;
-  // Opción del negocio (bloqueo_permite_cruce). true: una cita puede empezar antes de un bloqueo y terminar dentro
-  // de él, como máximo cuando el bloqueo termina. Nunca puede empezar dentro del bloqueo.
-  permiteCruceBloqueo?: boolean;
 };
 
 // 1. Siempre se ofrecen las horas "pegadas" (si el servicio cabe completo): el inicio de
@@ -66,22 +63,25 @@ export const calcularHoras = (e: Entrada): HoraDisponible[] => {
 
   for (const { inicio: desde, fin: hasta } of huecosLibres(e.apertura, e.cierre, e.ocupados)) {
     // Hasta dónde puede terminar una cita que empiece en este espacio: el inicio de lo que sigue (cita, bloqueo o
-    // cierre) o, con cruce permitido, el fin del bloqueo que sigue (sin pasar por encima de una cita ni del cierre)
+    // cierre) o, si ese bloqueo permite el cruce, su fin (sin pasar por encima de una cita, de otro bloqueo ni del
+    // cierre: con dos bloqueos seguidos solo se entra en el primero, y solo si él lo permite)
     let limite = e.cierre;
     for (const t of e.ocupados) {
-      if (t.inicio >= hasta) limite = Math.min(limite, t.bloqueo && e.permiteCruceBloqueo ? t.fin : t.inicio);
+      if (t.inicio >= hasta) limite = Math.min(limite, t.bloqueo && t.permiteCruce ? t.fin : t.inicio);
     }
     const ultimo = limite - e.duracion; // la hora en que el servicio termina justo en el límite
     const ultimoSinCruce = hasta - e.duracion; // la hora en que termina justo cuando empieza lo siguiente
     const ultimoInicio = Math.min(ultimo, hasta - 1); // nunca se empieza dentro de lo que sigue
 
-    // Malla normal: un espacio que empieza al terminar un bloqueo (no una cita ni la apertura) se ofrece desde la
-    // siguiente hora de la malla; la hora en que termina el bloqueo solo se ofrece si ya cae en la malla.
-    const trasBloqueo =
+    // Malla normal: un espacio que empieza al terminar un bloqueo sin ofertaDesdeFin (no una cita ni la apertura) se
+    // ofrece desde la siguiente hora de la malla; la hora en que termina solo se ofrece si ya cae en la malla. Si
+    // varios bloqueos terminan a la vez, basta uno sin la opción para seguir la malla (gana el más estricto).
+    const terminanAqui = e.ocupados.filter((t) => t.fin === desde);
+    const sigueLaMalla =
       desde !== e.apertura &&
-      e.ocupados.some((t) => t.bloqueo && t.fin === desde) &&
-      !e.ocupados.some((t) => !t.bloqueo && t.fin === desde);
-    const inicioOferta = trasBloqueo && !e.ofertaDesdeFinBloqueo ? siguienteDeLaMalla(desde) : desde;
+      terminanAqui.some((t) => t.bloqueo && !t.ofertaDesdeFin) &&
+      !terminanAqui.some((t) => !t.bloqueo);
+    const inicioOferta = sigueLaMalla ? siguienteDeLaMalla(desde) : desde;
 
     if (ultimoInicio < inicioOferta) continue;
     if (inicioOferta === desde) agregar(desde, true);
