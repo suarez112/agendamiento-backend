@@ -305,12 +305,14 @@ export const listarReprogramaciones = async (db: Consultable, citaId: string, us
 // canceladas y sus bloqueos (semanales de ese día de la semana, o de esa fecha)
 export const listarTramosOcupados = async (db: Consultable, p: { barberoId: string; fecha: string }) =>
   (
-    await db.query<{ inicio: number; fin: number }>(
-      `SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM hora_fin) / 60)::int AS fin
+    await db.query<{ inicio: number; fin: number; bloqueo: boolean; ofertaDesdeFin: boolean; permiteCruce: boolean }>(
+      `SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM hora_fin) / 60)::int AS fin,
+              false AS bloqueo, false AS "ofertaDesdeFin", false AS "permiteCruce"
        FROM citas
        WHERE barbero_id = $1 AND fecha = $2::date AND estado <> 'CANCELADA'
        UNION ALL
-       SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM hora_fin) / 60)::int
+       SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM hora_fin) / 60)::int, true,
+              oferta_desde_fin, permite_cruce
        FROM bloqueos
        WHERE barbero_id = $1
          AND ((es_repetitivo AND dia_semana = EXTRACT(DOW FROM $2::date)) OR fecha_especifica = $2::date)`,
@@ -332,7 +334,8 @@ export const telefonoEnListaNegra = async (db: Consultable, empresaId: string, t
   ).rowCount! > 0;
 
 // true si la hora pedida cae dentro de un bloqueo del profesional: semanal
-// (mismo día de la semana) o de esa fecha exacta
+// (mismo día de la semana) o de esa fecha exacta. Un bloqueo con permite_cruce (migración 044) deja que la cita
+// empiece antes de él y termine dentro, como máximo cuando termina; nunca empezar dentro
 export const chocaConBloqueo = async (
   db: Consultable,
   p: { barberoId: string; fecha: string; horaInicio: string; horaFin: string },
@@ -341,6 +344,7 @@ export const chocaConBloqueo = async (
     await db.query(
       `SELECT 1 FROM bloqueos
        WHERE barbero_id = $1 AND hora_inicio < $4::time AND hora_fin > $3::time
+         AND (NOT permite_cruce OR $3::time >= hora_inicio OR $4::time > hora_fin)
          AND ((es_repetitivo AND dia_semana = EXTRACT(DOW FROM $2::date)) OR fecha_especifica = $2::date)
        LIMIT 1`,
       [p.barberoId, p.fecha, p.horaInicio, p.horaFin],

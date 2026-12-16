@@ -216,8 +216,8 @@ export const crearServicioNotificaciones = ({
           const logro = `En tu prueba gratuita has gestionado ${a.citas} cita(s) y vendido ${ventas}.`;
           const texto =
             a.dia === 15
-              ? 'Tu prueba gratuita terminó. Activa un plan para volver a usar AgendaYa.'
-              : `${logro} Te ${quedan}: activa un plan para seguir usando AgendaYa sin interrupciones.`;
+              ? 'Tu prueba gratuita terminó. Activa un plan para volver a usar Agendality.'
+              : `${logro} Te ${quedan}: activa un plan para seguir usando Agendality sin interrupciones.`;
           const titulo =
             a.dia === 10 ? 'Vas muy bien en tu prueba gratuita' : a.dia === 14 ? 'Tu prueba gratuita termina pronto' : 'Tu prueba gratuita terminó';
           await notificar(`prueba_dia_${a.dia}`, administradores, { tipo: 'prueba_resumen', titulo, texto, citaId: null });
@@ -232,7 +232,7 @@ Activa tu plan aquí: ${urlPagos}` : '';
 
 ${texto}${enlace}
 
-Equipo AgendaYa` }),
+Equipo Agendality` }),
             );
           }
         });

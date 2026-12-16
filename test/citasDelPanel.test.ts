@@ -333,9 +333,12 @@ describe('crear citas desde el panel', () => {
       pedir(ctx, `/api/v1/citas/panel/disponibilidad?${new URLSearchParams({ servicioId: 'serv_a', fecha, ...extra })}`, { token });
 
     before(async () => {
-      // Bloqueo de 08:00 a 08:50: la hora de las 09:00 dejaría un hueco de 10 min (menor que el servicio más corto, 30)
+      // Bloqueo de 08:00 a 08:50: la hora de las 09:00 dejaría un hueco de 10 min (menor que el servicio más corto, 30).
+      // El bloqueo tiene encendida la opción "desde que termina" (oferta_desde_fin), así que 08:50 se ofrece (con la
+      // malla normal, no)
       await consulta(
-        `INSERT INTO bloqueos (barbero_id, fecha_especifica, hora_inicio, hora_fin, es_repetitivo) VALUES ('barb_a2', $1, '08:00', '08:50', false)`,
+        `INSERT INTO bloqueos (barbero_id, fecha_especifica, hora_inicio, hora_fin, es_repetitivo, oferta_desde_fin)
+         VALUES ('barb_a2', $1, '08:00', '08:50', false, true)`,
         [fecha],
       );
       // Una cita de 12:00 a 12:30
