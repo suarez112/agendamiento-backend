@@ -52,6 +52,8 @@ const horasLibres = async (
         intervalo: datos.intervalo_minutos,
         servicioMasCorto: Math.min(datos.servicio_mas_corto, datos.duracion_min),
         ocultarHuecosCortos: !panel,
+        ofertaDesdeFinBloqueo: datos.bloqueo_oferta_desde_fin,
+        permiteCruceBloqueo: datos.bloqueo_permite_cruce,
         // Hoy no se ofrecen las horas que ya pasaron (la hora actual, al siguiente múltiplo de 10)
         desde: p.fecha === datos.hoy ? Math.ceil(datos.minutos_ahora / 10) * 10 : undefined,
       })
@@ -151,7 +153,7 @@ export const crearServicioCitas = ({
         if ((await repositorio.contarCitasPendientesDeTelefono(tx, empresaId, telefono)) >= maxPendientes) {
           throw errores.conflicto(mensajeTopeCitasPendientes(maxPendientes));
         }
-        if (await repositorio.chocaConBloqueo(tx, { barberoId, fecha, ...horario })) {
+        if (await repositorio.chocaConBloqueo(tx, { barberoId, fecha, ...horario, permiteCruce: reserva.bloqueo_permite_cruce })) {
           throw errores.conflicto(HORA_BLOQUEADA);
         }
         if (await repositorio.chocaConCita(tx, { barberoId, fecha, ...horario })) {
@@ -314,7 +316,9 @@ export const crearServicioCitas = ({
         if (!(await repositorio.bloquearProfesional(tx, empresaId, barberoId))) {
           throw errores.noEncontrado('Servicio o profesional no encontrado');
         }
-        if (await repositorio.chocaConBloqueo(tx, { barberoId, fecha, ...horario })) throw errores.conflicto(HORA_BLOQUEADA);
+        if (await repositorio.chocaConBloqueo(tx, { barberoId, fecha, ...horario, permiteCruce: reserva.bloqueo_permite_cruce })) {
+          throw errores.conflicto(HORA_BLOQUEADA);
+        }
         if (await repositorio.chocaConCita(tx, { barberoId, fecha, ...horario })) throw errores.conflicto(HORA_OCUPADA);
         const clienteId = await repositorio.registrarCliente(tx, { id: randomUUID(), empresaId, ...cliente, fecha });
         await repositorio.insertarCita(tx, {
@@ -516,7 +520,7 @@ export const crearServicioCitas = ({
           throw errores.conflicto('El servicio o el profesional de esta cita ya no está disponible. Comunícate con el negocio.');
         }
         const franja = { barberoId: cita.barbero_id, ...nueva };
-        if (await repositorio.chocaConBloqueo(tx, franja)) throw errores.conflicto(HORA_BLOQUEADA);
+        if (await repositorio.chocaConBloqueo(tx, { ...franja, permiteCruce: reserva.bloqueo_permite_cruce })) throw errores.conflicto(HORA_BLOQUEADA);
         if (await repositorio.chocaConCita(tx, { ...franja, excluirCitaId: cita.id })) throw errores.conflicto(HORA_OCUPADA);
 
         await repositorio.moverCita(tx, { id: cita.id, empresaId: cita.empresa_id, ...nueva });

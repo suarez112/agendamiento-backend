@@ -31,6 +31,9 @@ export type DatosReserva = {
   intervalo_minutos: number;
   servicio_mas_corto: number;
   minutos_ahora: number;
+  // Opciones del negocio sobre los bloqueos (migración 043; ver calcularHoras)
+  bloqueo_oferta_desde_fin: boolean;
+  bloqueo_permite_cruce: boolean;
 };
 
 // Las reservas van desde hoy hasta 14 días después (15 días contando hoy)
@@ -54,7 +57,7 @@ export const buscarDatosReserva = async (
               to_char(h.hora_cierre, 'HH24:MI') AS horario_cierre,
               to_char(hoy.fecha, 'YYYY-MM-DD') AS hoy,
               to_char(hoy.fecha + $5::int, 'YYYY-MM-DD') AS ultimo_dia,
-              e.intervalo_minutos, e.zona_horaria,
+              e.intervalo_minutos, e.zona_horaria, e.bloqueo_oferta_desde_fin, e.bloqueo_permite_cruce,
               (SELECT min(duracion_min) FROM servicios WHERE empresa_id = e.id AND activo)::int AS servicio_mas_corto,
               (EXTRACT(HOUR FROM hoy.ahora) * 60 + EXTRACT(MINUTE FROM hoy.ahora))::int AS minutos_ahora
        FROM empresas e
@@ -305,12 +308,13 @@ export const listarReprogramaciones = async (db: Consultable, citaId: string, us
 // canceladas y sus bloqueos (semanales de ese día de la semana, o de esa fecha)
 export const listarTramosOcupados = async (db: Consultable, p: { barberoId: string; fecha: string }) =>
   (
-    await db.query<{ inicio: number; fin: number }>(
-      `SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM hora_fin) / 60)::int AS fin
+    await db.query<{ inicio: number; fin: number; bloqueo: boolean }>(
+      `SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM hora_fin) / 60)::int AS fin,
+              false AS bloqueo
        FROM citas
        WHERE barbero_id = $1 AND fecha = $2::date AND estado <> 'CANCELADA'
        UNION ALL
-       SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM hora_fin) / 60)::int
+       SELECT (EXTRACT(EPOCH FROM hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM hora_fin) / 60)::int, true
        FROM bloqueos
        WHERE barbero_id = $1
          AND ((es_repetitivo AND dia_semana = EXTRACT(DOW FROM $2::date)) OR fecha_especifica = $2::date)`,
@@ -332,18 +336,20 @@ export const telefonoEnListaNegra = async (db: Consultable, empresaId: string, t
   ).rowCount! > 0;
 
 // true si la hora pedida cae dentro de un bloqueo del profesional: semanal
-// (mismo día de la semana) o de esa fecha exacta
+// (mismo día de la semana) o de esa fecha exacta. permiteCruce (opción bloqueo_permite_cruce del negocio): la cita
+// puede empezar antes del bloqueo y terminar dentro de él, como máximo cuando termina; nunca empezar dentro
 export const chocaConBloqueo = async (
   db: Consultable,
-  p: { barberoId: string; fecha: string; horaInicio: string; horaFin: string },
+  p: { barberoId: string; fecha: string; horaInicio: string; horaFin: string; permiteCruce?: boolean },
 ) =>
   (
     await db.query(
       `SELECT 1 FROM bloqueos
        WHERE barbero_id = $1 AND hora_inicio < $4::time AND hora_fin > $3::time
+         AND (NOT $5::boolean OR $3::time >= hora_inicio OR $4::time > hora_fin)
          AND ((es_repetitivo AND dia_semana = EXTRACT(DOW FROM $2::date)) OR fecha_especifica = $2::date)
        LIMIT 1`,
-      [p.barberoId, p.fecha, p.horaInicio, p.horaFin],
+      [p.barberoId, p.fecha, p.horaInicio, p.horaFin, p.permiteCruce ?? false],
     )
   ).rowCount! > 0;
 

@@ -257,12 +257,25 @@ export const esquemaPrivacidadClientes = z.object(
 
 const MENSAJE_INTERVALO = `El intervalo debe ser ${INTERVALOS_MINUTOS.join(', ')} minutos`;
 
-// Cada cuántos minutos pueden agendar los clientes
-export const esquemaIntervalo = z.object(
-  {
-    intervaloMinutos: z
-      .number({ error: MENSAJE_INTERVALO })
-      .refine((m) => INTERVALOS_MINUTOS.includes(m), MENSAJE_INTERVALO),
-  },
-  { error: 'Envía el intervalo en "intervaloMinutos"' },
-);
+const MENSAJE_SIN_CAMBIOS = 'Envía el intervalo en "intervaloMinutos" o una opción de los bloqueos';
+const booleano = (campo: string) => z.boolean({ error: `Envía "${campo}": true o false` }).optional();
+
+// Cada cuántos minutos pueden agendar los clientes y las dos opciones de los bloqueos (al menos uno)
+export const esquemaIntervalo = z
+  .object(
+    {
+      intervaloMinutos: z
+        .number({ error: MENSAJE_INTERVALO })
+        .refine((m) => INTERVALOS_MINUTOS.includes(m), MENSAJE_INTERVALO)
+        .optional(),
+      bloqueoOfertaDesdeFin: booleano('bloqueoOfertaDesdeFin'),
+      bloqueoPermiteCruce: booleano('bloqueoPermiteCruce'),
+    },
+    { error: MENSAJE_SIN_CAMBIOS },
+  )
+  .refine(
+    (d) => d.intervaloMinutos !== undefined || d.bloqueoOfertaDesdeFin !== undefined || d.bloqueoPermiteCruce !== undefined,
+    MENSAJE_SIN_CAMBIOS,
+  );
+
+export type CambiosIntervalo = z.output<typeof esquemaIntervalo>;

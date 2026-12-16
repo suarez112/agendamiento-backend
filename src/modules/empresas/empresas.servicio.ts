@@ -6,7 +6,7 @@ import { TELEFONO_INVALIDO } from '../../shared/telefonos.js';
 import { registro } from '../../shared/registro.js';
 import type { Sesion } from '../auth/auth.servicio.js';
 import { aIsoEnZona } from '../../shared/zonaHoraria.js';
-import { type CambiosEmpresa, ubicacionOficial, whatsappDeNegocio } from './empresas.esquemas.js';
+import { type CambiosEmpresa, type CambiosIntervalo, ubicacionOficial, whatsappDeNegocio } from './empresas.esquemas.js';
 import { tieneListaOficial } from '../ubicaciones/ubicaciones.js';
 import * as repositorio from './empresas.repositorio.js';
 import { enlacePublico } from './enlace.js';
@@ -31,6 +31,13 @@ type Visibilidad = {
   // Los clientes solo ven a quienes atienden clientes (los que se pueden reservar).
   esPublica: boolean;
 };
+
+const armarIntervalo = (f: NonNullable<Awaited<ReturnType<typeof repositorio.buscarIntervalo>>>) => ({
+  intervaloMinutos: f.intervalo_minutos,
+  opciones: INTERVALOS_MINUTOS,
+  bloqueoOfertaDesdeFin: f.bloqueo_oferta_desde_fin,
+  bloqueoPermiteCruce: f.bloqueo_permite_cruce,
+});
 
 export const crearServicioEmpresas = ({
   pool,
@@ -188,16 +195,17 @@ export const crearServicioEmpresas = ({
     },
 
     // Cada cuántos minutos pueden agendar los clientes
+    // y las opciones de los bloqueos (ver calcularHoras)
     async intervalo(empresaId: string) {
-      const minutos = await repositorio.buscarIntervalo(pool, empresaId);
-      if (minutos === undefined) throw errores.noEncontrado('Establecimiento no encontrado');
-      return { intervaloMinutos: minutos, opciones: INTERVALOS_MINUTOS };
+      const fila = await repositorio.buscarIntervalo(pool, empresaId);
+      if (!fila) throw errores.noEncontrado('Establecimiento no encontrado');
+      return armarIntervalo(fila);
     },
 
-    async cambiarIntervalo(empresaId: string, minutos: number) {
-      const nuevo = await repositorio.cambiarIntervalo(pool, empresaId, minutos);
-      if (nuevo === undefined) throw errores.noEncontrado('Establecimiento no encontrado');
-      return { mensaje: 'Intervalo de horarios actualizado', intervaloMinutos: nuevo, opciones: INTERVALOS_MINUTOS };
+    async cambiarIntervalo(empresaId: string, cambios: CambiosIntervalo) {
+      const fila = await repositorio.cambiarIntervalo(pool, empresaId, cambios);
+      if (!fila) throw errores.noEncontrado('Establecimiento no encontrado');
+      return { mensaje: 'Intervalo de horarios actualizado', ...armarIntervalo(fila) };
     },
 
     // ¿Los empleados ven el teléfono de los clientes? Apagado por defecto; los administradores siempre lo ven

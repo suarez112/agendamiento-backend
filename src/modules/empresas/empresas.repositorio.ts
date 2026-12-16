@@ -113,17 +113,29 @@ export const contarCitasPendientes = async (db: Consultable, empresaId: string) 
   ).rows[0].total;
 
 // Cada cuántos minutos pueden agendar los clientes (10, 20, 30, 40, 50 o 60)
-export const buscarIntervalo = async (db: Consultable, empresaId: string) =>
-  (await db.query<{ intervalo_minutos: number }>('SELECT intervalo_minutos FROM empresas WHERE id = $1', [empresaId]))
-    .rows[0]?.intervalo_minutos;
+// y las opciones de los bloqueos (migración 043). undefined = el negocio no existe
+type FilaIntervalo = { intervalo_minutos: number; bloqueo_oferta_desde_fin: boolean; bloqueo_permite_cruce: boolean };
+const COLUMNAS_INTERVALO = 'intervalo_minutos, bloqueo_oferta_desde_fin, bloqueo_permite_cruce';
 
-export const cambiarIntervalo = async (db: Consultable, empresaId: string, minutos: number) =>
+export const buscarIntervalo = async (db: Consultable, empresaId: string) =>
+  (await db.query<FilaIntervalo>(`SELECT ${COLUMNAS_INTERVALO} FROM empresas WHERE id = $1`, [empresaId])).rows[0];
+
+// Lo que no llega (null) se conserva
+export const cambiarIntervalo = async (
+  db: Consultable,
+  empresaId: string,
+  c: { intervaloMinutos?: number; bloqueoOfertaDesdeFin?: boolean; bloqueoPermiteCruce?: boolean },
+) =>
   (
-    await db.query<{ intervalo_minutos: number }>(
-      'UPDATE empresas SET intervalo_minutos = $2 WHERE id = $1 RETURNING intervalo_minutos',
-      [empresaId, minutos],
+    await db.query<FilaIntervalo>(
+      `UPDATE empresas
+       SET intervalo_minutos = COALESCE($2, intervalo_minutos),
+           bloqueo_oferta_desde_fin = COALESCE($3, bloqueo_oferta_desde_fin),
+           bloqueo_permite_cruce = COALESCE($4, bloqueo_permite_cruce)
+       WHERE id = $1 RETURNING ${COLUMNAS_INTERVALO}`,
+      [empresaId, c.intervaloMinutos ?? null, c.bloqueoOfertaDesdeFin ?? null, c.bloqueoPermiteCruce ?? null],
     )
-  ).rows[0]?.intervalo_minutos;
+  ).rows[0];
 
 // ¿Los empleados del negocio pueden ver el teléfono de los clientes? (migración 034; undefined = no existe)
 export const buscarEmpleadosVenTelefono = async (db: Consultable, empresaId: string) =>
