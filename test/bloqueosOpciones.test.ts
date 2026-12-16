@@ -96,6 +96,7 @@ describe('opciones de cada bloqueo (cálculo)', () => {
     'dos bloqueos seguidos': [bloqueo(hm(9), hm(9, 45)), bloqueo(hm(9, 45), hm(10, 25))],
     'dos bloqueos separados el mismo día': [bloqueo(hm(8, 40), hm(9, 5)), bloqueo(hm(10, 30), hm(11, 15))],
     'dos bloqueos con el mismo horario (terminan a la vez)': [bloqueo(hm(9), hm(9, 55)), bloqueo(hm(9), hm(9, 55))],
+    'dos bloqueos superpuestos': [bloqueo(hm(10), hm(11)), bloqueo(hm(10, 30), hm(11, 30))],
     'bloqueo pegado después de una cita': [cita(hm(10), hm(10, 30)), bloqueo(hm(10, 30), hm(11, 5))],
     'cita pegada después de un bloqueo': [bloqueo(hm(9), hm(9, 35)), cita(hm(9, 35), hm(10, 5))],
     'cita que termina fuera de la malla, sin bloqueos': [cita(hm(9), hm(9, 25))],
@@ -227,6 +228,22 @@ describe('opciones de cada bloqueo (cálculo)', () => {
     const soloPrimero = horas({ permiteCruce: true }, {});
     assert.ok(soloPrimero.includes('11:50') && !soloPrimero.includes('11:51') && !soloPrimero.includes('12:00'), soloPrimero.join(' '));
     assert.deepEqual(horas({ permiteCruce: true }, { permiteCruce: true }), soloPrimero);
+  });
+
+  test('dos bloqueos superpuestos con cruce: se ofrece la hora que termina justo donde empieza el segundo', () => {
+    // Apertura 9:00, intervalo 40, servicio de 60 min; 10:00-11:00 y 10:30-11:30, los dos con cruce.
+    // 09:30 termina 10:30: dentro del primero, justo donde empieza el segundo (antes no se ofrecía)
+    for (const ocultarHuecosCortos of [true, false]) {
+      const r = calcularHoras({
+        apertura: hm(9), cierre: hm(12), intervalo: 40, duracion: 60, servicioMasCorto: 20, ocultarHuecosCortos,
+        ocupados: [bloqueo(hm(10), hm(11), { permiteCruce: true }), bloqueo(hm(10, 30), hm(11, 30), { permiteCruce: true })],
+      });
+      assert.deepEqual(
+        r.map((h) => [texto(h.inicio), h.pegada]),
+        [['09:00', true], ['09:30', true], ['09:40', false]],
+        `ocultarHuecosCortos=${ocultarHuecosCortos}`,
+      );
+    }
   });
 
   test('dos bloqueos que terminan a la vez: basta uno sin "desde que termina" para seguir la malla', () => {

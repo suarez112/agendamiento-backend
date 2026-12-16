@@ -87,6 +87,12 @@ export const calcularHoras = (e: Entrada): HoraDisponible[] => {
     if (inicioOferta === desde) agregar(desde, true);
     if (ultimo <= ultimoInicio) agregar(ultimo, true);
     if (ultimoSinCruce >= inicioOferta) agregar(ultimoSinCruce, true);
+    // Con cruce, el servicio también puede terminar justo donde empieza otra cita o bloqueo que se monta sobre el
+    // bloqueo en que entra (bloqueos superpuestos): esa hora también es pegada
+    for (const t of e.ocupados) {
+      const inicio = t.inicio - e.duracion;
+      if (t.inicio > hasta && t.inicio < limite && inicio >= inicioOferta && inicio <= ultimoInicio) agregar(inicio, true);
+    }
     for (let inicio = siguienteDeLaMalla(inicioOferta); inicio <= ultimoInicio; inicio += e.intervalo) {
       // Lo que queda sin vender antes (desde donde se ofrece) y después (hasta el límite; 0 si la cita ya entra en el
       // bloqueo: lo que queda es tiempo bloqueado, no un hueco libre)
