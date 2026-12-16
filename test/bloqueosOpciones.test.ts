@@ -448,4 +448,66 @@ describe('opciones de cada bloqueo (API)', () => {
       assert.equal(r.estado, 200, r.texto);
     });
   });
+
+  describe('crear un bloqueo con cruce sobre citas que ya entraron en él', () => {
+    // barb_a2, libre de 12:00 a 15:00. Cada prueba deja la agenda y los bloqueos como estaban
+    const creados: string[] = [];
+    const crear = async (body: Record<string, unknown>) => {
+      const r = await crearBloqueo({ barberoId: 'barb_a2', ...body });
+      if (r.estado === 201) creados.push(r.json.id as string);
+      return r;
+    };
+    const borrar = async (id: string) => {
+      const r = await pedir(ctx, `/api/v1/bloqueos/${id}`, { method: 'DELETE', token: tokenAdmin });
+      assert.equal(r.estado, 200, r.texto);
+      creados.splice(creados.indexOf(id), 1);
+    };
+    afterEach(async () => {
+      for (const id of [...creados]) await borrar(id);
+      await ctx.pool.query(`UPDATE citas SET estado = 'CANCELADA', cancelada_en = now() WHERE fecha = $1`, [FECHA]);
+    });
+
+    for (const [tipo, cuando] of [
+      ['de una fecha', { fecha: FECHA }],
+      ['semanal', { diaSemana: DIA_SEMANA }],
+    ] as const) {
+      test(`${tipo}: borrar y crear uno idéntico funciona; sin cruce sigue dando 409`, async () => {
+        const datos = { ...cuando, horaInicio: '12:30', horaFin: '13:00', permiteCruce: true };
+        const primero = await crear(datos);
+        assert.equal(primero.estado, 201, primero.texto);
+        // 12:10 (30 min) termina 12:40, dentro del bloqueo
+        const cita = await reservar('12:10 PM', { barberoId: 'barb_a2' });
+        assert.equal(cita.estado, 201, cita.texto);
+        await borrar(primero.json.id as string);
+
+        const otraVez = await crear(datos);
+        assert.equal(otraVez.estado, 201, otraVez.texto);
+        assert.equal(otraVez.json.permiteCruce, true);
+        await borrar(otraVez.json.id as string);
+
+        // La misma cita completada también se acepta
+        await ctx.pool.query(`UPDATE citas SET estado = 'COMPLETADA', completada_en = now(), porcentaje_ganancia = 50 WHERE id = $1`, [cita.json.cita.id]);
+        const conCompletada = await crear(datos);
+        assert.equal(conCompletada.estado, 201, conCompletada.texto);
+        await borrar(conCompletada.json.id as string);
+
+        const sinCruce = await crear({ ...datos, permiteCruce: false });
+        assert.equal(sinCruce.estado, 409, sinCruce.texto);
+        assert.deepEqual(sinCruce.json, { error: 'Hay una cita en ese horario' });
+      });
+    }
+
+    test('con cruce sigue dando 409 si una cita empieza dentro del bloqueo o termina después de que acaba', async () => {
+      // Cita 13:40-14:10: empieza dentro de 13:30-14:00, 13:30-14:30 y 13:00-14:00; empieza antes de 13:50-14:00 y termina después
+      assert.equal((await reservar('01:40 PM', { barberoId: 'barb_a2' })).estado, 201);
+      for (const [horaInicio, horaFin] of [['13:30', '14:00'], ['13:30', '14:30'], ['13:00', '14:00'], ['13:50', '14:00']]) {
+        const r = await crear({ fecha: FECHA, horaInicio, horaFin, permiteCruce: true });
+        assert.equal(r.estado, 409, `${horaInicio}-${horaFin}: ${r.texto}`);
+        assert.deepEqual(r.json, { error: 'Hay una cita en ese horario' });
+      }
+      // Termina justo cuando acaba la cita: la cita empieza antes y termina dentro, como máximo en su fin
+      const r = await crear({ fecha: FECHA, horaInicio: '13:50', horaFin: '14:10', permiteCruce: true });
+      assert.equal(r.estado, 201, r.texto);
+    });
+  });
 });

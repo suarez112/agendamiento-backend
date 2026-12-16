@@ -99,20 +99,30 @@ export const bloquearProfesional = async (db: Consultable, empresaId: string, ba
 
 // true si hay una cita pendiente (CONFIRMADA) o completada que se cruza con el bloqueo.
 // Un bloqueo semanal mira las citas de hoy en adelante que caen en ese día de la semana.
+// Con permiteCruce no cuentan las citas que empiezan antes del bloqueo y terminan dentro (como máximo en su fin): la
+// misma regla de chocaConBloqueo, así un bloqueo con cruce que ya dejó entrar una cita se puede volver a crear.
 export const hayCitaEnHorario = async (
   db: Consultable,
-  p: { barberoId: string; diaSemana: number | null; fecha: string | null; horaInicio: string; horaFin: string },
+  p: {
+    barberoId: string;
+    diaSemana: number | null;
+    fecha: string | null;
+    horaInicio: string;
+    horaFin: string;
+    permiteCruce: boolean;
+  },
 ) =>
   (
     await db.query(
       `SELECT 1 FROM citas
        WHERE barbero_id = $1 AND estado IN ('CONFIRMADA', 'COMPLETADA')
          AND hora_inicio < $5::time AND hora_fin > $4::time
+         AND (NOT $6::boolean OR hora_inicio >= $4::time OR hora_fin > $5::time)
          AND (CASE WHEN $2::int IS NOT NULL
                    THEN fecha >= ${HOY_DE_PROFESIONAL('$1')} AND EXTRACT(DOW FROM fecha) = $2::int
                    ELSE fecha = $3::date END)
        LIMIT 1`,
-      [p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin],
+      [p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.permiteCruce],
     )
   ).rowCount! > 0;
 
