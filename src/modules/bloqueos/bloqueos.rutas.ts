@@ -33,6 +33,8 @@ const esquemaBloqueo = z
       horaInicio: hora('hora de inicio').optional(),
       horaFin: hora('hora de fin').optional(),
       motivo: textoOpcional('motivo', 200),
+      ofertaDesdeFin: z.boolean({ error: 'Envía "ofertaDesdeFin": true o false' }).optional(),
+      permiteCruce: z.boolean({ error: 'Envía "permiteCruce": true o false' }).optional(),
     },
     { error: 'Envía los datos del bloqueo' },
   )
@@ -53,6 +55,8 @@ const esquemaBloqueo = z
       fecha: d.fecha ?? null,
       ...(d.todoElDia ? DIA_COMPLETO : { horaInicio: d.horaInicio!, horaFin: d.horaFin! }),
       motivo: d.motivo ?? null,
+      ofertaDesdeFin: d.ofertaDesdeFin ?? false,
+      permiteCruce: d.permiteCruce ?? false,
     }),
   );
 

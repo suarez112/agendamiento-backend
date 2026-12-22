@@ -10,6 +10,9 @@ export type FilaBloqueo = {
   hora_inicio: string;
   hora_fin: string;
   motivo: string | null;
+  // Opciones del bloqueo (migración 044; ver Tramo en citas/disponibilidad.ts)
+  oferta_desde_fin: boolean;
+  permite_cruce: boolean;
 };
 
 // Hoy en la zona horaria del negocio: los bloqueos de días que ya pasaron no se muestran.
@@ -23,7 +26,7 @@ const HOY_DE_PROFESIONAL = (barberoId: string) =>
 const SALIDA = (t: string) => `${t}.id, ${t}.barbero_id, ${t}.dia_semana,
   to_char(${t}.fecha_especifica, 'YYYY-MM-DD') AS fecha,
   to_char(${t}.hora_inicio, 'HH24:MI') AS hora_inicio, to_char(${t}.hora_fin, 'HH24:MI') AS hora_fin,
-  ${t}.motivo`;
+  ${t}.motivo, ${t}.oferta_desde_fin, ${t}.permite_cruce`;
 
 // Bloqueos semanales y de una fecha (de hoy en adelante) del equipo activo.
 // La empresa se comprueba a través del barbero: la tabla bloqueos no la guarda.
@@ -53,19 +56,22 @@ export const crearBloqueo = async (
     horaInicio: string;
     horaFin: string;
     motivo: string | null;
+    ofertaDesdeFin: boolean;
+    permiteCruce: boolean;
   },
 ) =>
   (
     await db.query<FilaBloqueo>(
       `WITH nuevo AS (
-         INSERT INTO bloqueos (barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, es_repetitivo, motivo)
-         SELECT b.id, $3::int, $4::date, $5::time, $6::time, $3::int IS NOT NULL, $7::varchar
+         INSERT INTO bloqueos (barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, es_repetitivo, motivo,
+                               oferta_desde_fin, permite_cruce)
+         SELECT b.id, $3::int, $4::date, $5::time, $6::time, $3::int IS NOT NULL, $7::varchar, $8::boolean, $9::boolean
          FROM barberos b WHERE b.id = $2 AND b.empresa_id = $1 AND b.activo
-         RETURNING id, barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, motivo
+         RETURNING id, barbero_id, dia_semana, fecha_especifica, hora_inicio, hora_fin, motivo, oferta_desde_fin, permite_cruce
        )
        SELECT ${SALIDA('n')}, b.nombre AS barbero_nombre
        FROM nuevo n JOIN barberos b ON b.id = n.barbero_id`,
-      [p.empresaId, p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.motivo],
+      [p.empresaId, p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.motivo, p.ofertaDesdeFin, p.permiteCruce],
     )
   ).rows[0];
 
@@ -93,46 +99,32 @@ export const bloquearProfesional = async (db: Consultable, empresaId: string, ba
 
 // true si hay una cita pendiente (CONFIRMADA) o completada que se cruza con el bloqueo.
 // Un bloqueo semanal mira las citas de hoy en adelante que caen en ese día de la semana.
+// Con permiteCruce no cuentan las citas que empiezan antes del bloqueo y terminan dentro (como máximo en su fin): la
+// misma regla de chocaConBloqueo, así un bloqueo con cruce que ya dejó entrar una cita se puede volver a crear.
 export const hayCitaEnHorario = async (
   db: Consultable,
-  p: { barberoId: string; diaSemana: number | null; fecha: string | null; horaInicio: string; horaFin: string },
+  p: {
+    barberoId: string;
+    diaSemana: number | null;
+    fecha: string | null;
+    horaInicio: string;
+    horaFin: string;
+    permiteCruce: boolean;
+  },
 ) =>
   (
     await db.query(
       `SELECT 1 FROM citas
        WHERE barbero_id = $1 AND estado IN ('CONFIRMADA', 'COMPLETADA')
          AND hora_inicio < $5::time AND hora_fin > $4::time
+         AND (NOT $6::boolean OR hora_inicio >= $4::time OR hora_fin > $5::time)
          AND (CASE WHEN $2::int IS NOT NULL
                    THEN fecha >= ${HOY_DE_PROFESIONAL('$1')} AND EXTRACT(DOW FROM fecha) = $2::int
                    ELSE fecha = $3::date END)
        LIMIT 1`,
-      [p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin],
+      [p.barberoId, p.diaSemana, p.fecha, p.horaInicio, p.horaFin, p.permiteCruce],
     )
   ).rowCount! > 0;
-
-// Citas (no canceladas) y bloqueos del profesional del negocio en el día de un bloqueo nuevo, en minutos desde la
-// medianoche, para aceptar horas pegadas a ellos. Con fecha: las citas de esa fecha y los bloqueos semanales de ese
-// día de la semana y los de esa fecha (lo mismo que mira la reserva). Semanal: solo los bloqueos semanales de ese día.
-// Filtra por negocio: un profesional de otro negocio no deja ver nada.
-export const tramosDelDia = async (
-  db: Consultable,
-  empresaId: string,
-  p: { barberoId: string; diaSemana: number | null; fecha: string | null },
-) =>
-  (
-    await db.query<{ inicio: number; fin: number }>(
-      `SELECT (EXTRACT(EPOCH FROM c.hora_inicio) / 60)::int AS inicio, (EXTRACT(EPOCH FROM c.hora_fin) / 60)::int AS fin
-       FROM citas c JOIN barberos b ON b.id = c.barbero_id AND b.empresa_id = $1
-       WHERE c.barbero_id = $2 AND $4::date IS NOT NULL AND c.fecha = $4::date AND c.estado <> 'CANCELADA'
-       UNION ALL
-       SELECT (EXTRACT(EPOCH FROM k.hora_inicio) / 60)::int, (EXTRACT(EPOCH FROM k.hora_fin) / 60)::int
-       FROM bloqueos k JOIN barberos b ON b.id = k.barbero_id AND b.empresa_id = $1
-       WHERE k.barbero_id = $2
-         AND ((k.es_repetitivo AND k.dia_semana = COALESCE($3::int, EXTRACT(DOW FROM $4::date)::int))
-              OR ($4::date IS NOT NULL AND k.fecha_especifica = $4::date))`,
-      [empresaId, p.barberoId, p.diaSemana, p.fecha],
-    )
-  ).rows;
 
 export const intervaloDelNegocio = async (db: Consultable, empresaId: string) =>
   (await db.query<{ intervalo_minutos: number }>('SELECT intervalo_minutos FROM empresas WHERE id = $1', [empresaId]))

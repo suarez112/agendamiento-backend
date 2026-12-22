@@ -2,8 +2,6 @@ import type pg from 'pg';
 import { enTransaccion } from '../../db/pool.js';
 import { errores } from '../../shared/errores.js';
 import type { Sesion } from '../auth/auth.servicio.js';
-import { bloqueoSigueLasHoras } from '../citas/disponibilidad.js';
-import { hora24AMinutos } from '../citas/horas.js';
 import { listarHorarios, NOMBRES_DIAS } from '../empresas/horario.js';
 import * as repositorio from './bloqueos.repositorio.js';
 import type { FilaBloqueo } from './bloqueos.repositorio.js';
@@ -17,6 +15,9 @@ export type DatosBloqueo = {
   horaInicio: string;
   horaFin: string;
   motivo: string | null;
+  // Opciones de este bloqueo (false por defecto; ver Tramo en citas/disponibilidad.ts)
+  ofertaDesdeFin: boolean;
+  permiteCruce: boolean;
 };
 
 export const DIA_COMPLETO = { horaInicio: '00:00', horaFin: '24:00' };
@@ -35,6 +36,8 @@ const armarBloqueo = (b: FilaBloqueo) => ({
   horaInicio: b.hora_inicio,
   horaFin: b.hora_fin,
   motivo: b.motivo,
+  ofertaDesdeFin: b.oferta_desde_fin,
+  permiteCruce: b.permite_cruce,
 });
 
 const PLURAL_DIAS = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];
@@ -44,7 +47,8 @@ const diaDeFecha = (fecha: string) => new Date(`${fecha}T12:00:00Z`).getUTCDay()
 
 // Un bloqueo solo puede caer en un día abierto y dentro del horario de ese día.
 // Un bloqueo de día completo cubre todo el horario, así que solo exige que abra.
-const validarContraHorario = async (pool: pg.Pool, empresaId: string, datos: DatosBloqueo, intervalo: number) => {
+// Las horas son libres (rango libre): no tienen que seguir el intervalo de horarios del negocio.
+const validarContraHorario = async (pool: pg.Pool, empresaId: string, datos: DatosBloqueo) => {
   const dia = datos.diaSemana ?? diaDeFecha(datos.fecha!);
   const horario = (await listarHorarios(pool, [empresaId])).find((h) => h.dia_semana === dia);
   const cuando = datos.fecha ? `el ${NOMBRES_DIAS[dia]} ${datos.fecha}` : `los ${PLURAL_DIAS[dia]}`;
@@ -58,27 +62,6 @@ const validarContraHorario = async (pool: pg.Pool, empresaId: string, datos: Dat
       `El bloqueo debe estar dentro del horario del negocio: ${cuando} abre de ${horario.hora_apertura} a ${horario.hora_cierre}.`,
     );
   }
-  // Las franjas usan las mismas horas que ofrece la reserva (bloqueoSigueLasHoras): la malla del intervalo contada desde
-  // la apertura de ese día, el cierre (para el fin) o pegadas a una cita o bloqueo del profesional ese día. Un bloqueo
-  // semanal solo se pega a otros bloqueos semanales de ese día (las citas cambian de una semana a otra).
-  if (!todoElDia) {
-    const ocupados = await repositorio.tramosDelDia(pool, empresaId, datos);
-    const valido = bloqueoSigueLasHoras(
-      {
-        apertura: hora24AMinutos(horario.hora_apertura),
-        cierre: hora24AMinutos(horario.hora_cierre),
-        intervalo,
-        ocupados,
-      },
-      hora24AMinutos(datos.horaInicio),
-      hora24AMinutos(datos.horaFin),
-    );
-    if (!valido) {
-      throw errores.solicitudInvalida(
-        `Las horas del bloqueo deben seguir el intervalo de horarios del negocio: de ${intervalo} en ${intervalo} minutos.`,
-      );
-    }
-  }
 };
 
 // Solo el administrador ve, crea y borra bloqueos (la ruta lo exige).
@@ -88,8 +71,7 @@ export const crearServicioBloqueos = ({ pool }: { pool: pg.Pool }) => ({
   },
 
   async crear(sesion: Sesion, datos: DatosBloqueo) {
-    const intervalo = await repositorio.intervaloDelNegocio(pool, sesion.empresaId);
-    await validarContraHorario(pool, sesion.empresaId, datos, intervalo);
+    await validarContraHorario(pool, sesion.empresaId, datos);
     // La revisión de las citas y el guardado van juntos, con el profesional bloqueado: una
     // reserva que llegue a la vez espera, así no puede quedar una cita bajo un bloqueo
     const bloqueo = await enTransaccion(pool, async (tx) => {
