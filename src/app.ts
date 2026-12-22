@@ -132,6 +132,13 @@ export const crearApp = ({
   app.set('trust proxy', entorno.TRUST_PROXY);
   app.set(AJUSTE_CLOUDFLARE, entorno.DETRAS_DE_CLOUDFLARE);
   app.use(helmet());
+  app.use((_req, res, next) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    next();
+  });
+  app.get('/robots.txt', (_req, res) => {
+    res.type('text/plain').send('User-agent: *\nDisallow: /\n');
+  });
   app.use(crearCors(entorno));
   app.use(express.json({ limit: '10kb' }));
   app.use('/salud', crearRutaSalud(pool));
